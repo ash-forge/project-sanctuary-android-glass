@@ -285,6 +285,7 @@ xyz.sanctuary.app:attr/secondaryActivityAction = 0x7f010020
 xyz.sanctuary.app:attr/splitLayoutDirection = 0x7f010025
 xyz.sanctuary.app:id/rtl = 0x7f050053
 xyz.sanctuary.app:id/androidx_compose_ui_view_composition_context = 0x7f05002a
+xyz.sanctuary.app:xml/network_security_config = 0x7f0c0004
 xyz.sanctuary.app:drawable/notification_bg_normal_pressed = 0x7f040011
 xyz.sanctuary.app:drawable/notification_template_icon_low_bg = 0x7f040015
 xyz.sanctuary.app:id/accessibility_custom_action_17 = 0x7f05000a
