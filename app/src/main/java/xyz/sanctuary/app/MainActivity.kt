@@ -335,12 +335,21 @@ fun SanctuaryMainScreen() {
             activeCard = loadedCards[0]
         }
 
-        val history = SanctuaryNetwork.fetchChatHistory("mobile_session")
+        val history = SanctuaryNetwork.fetchChatHistory("default_session")
         if (history.isNotEmpty()) {
             messages = history
         }
 
         galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+
+        // Continuous cross-device sync loop (phone <-> web UI)
+        while (true) {
+            kotlinx.coroutines.delay(3000)
+            val updatedHistory = SanctuaryNetwork.fetchChatHistory("default_session")
+            if (updatedHistory.isNotEmpty() && updatedHistory.size != messages.size) {
+                messages = updatedHistory
+            }
+        }
     }
 
     // Partner Status State
