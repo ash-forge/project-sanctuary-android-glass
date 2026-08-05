@@ -194,10 +194,17 @@ enum class MobileTab { CHAT, AVATAR_3D, PARTNER, WARDROBE, PROFILE, FORTUNE }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SanctuaryMainScreen() {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val prefs = remember { context.getSharedPreferences("sanctuary_prefs", android.content.Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
     var selectedTab by remember { mutableStateOf(MobileTab.CHAT) }
-    var serverIp by remember { mutableStateOf("10.0.2.2:5200") }
+    var serverIp by remember { mutableStateOf(prefs.getString("server_ip", "100.95.198.162:5200") ?: "100.95.198.162:5200") }
     var isConfiguringServer by remember { mutableStateOf(false) }
+
+    LaunchedEffect(serverIp) {
+        SanctuaryNetwork.serverBaseUrl = if (serverIp.startsWith("http://")) serverIp else "http://$serverIp"
+        prefs.edit().putString("server_ip", serverIp).apply()
+    }
 
     // Partner Status State
     var partnerGreeting by remember { mutableStateOf("Good day babe! ❤️") }

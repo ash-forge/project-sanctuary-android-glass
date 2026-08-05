@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>On-Device 3D VRM Avatar Stage</title>
+    <title>Detailed 3D Companion Avatar Stage</title>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body { background-color: #0b0d13; color: #fff; font-family: sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
@@ -19,79 +19,184 @@
     <div id="canvas-container">
         <canvas id="vrmCanvas"></canvas>
         <div class="controls">
-            <button onclick="setExpression('happy')">Smile 😊</button>
-            <button onclick="setExpression('relaxed')">Relaxed 😌</button>
+            <button onclick="setExpression('smile')">Smile 😊</button>
+            <button onclick="setExpression('blush')">Blush 😳</button>
             <button onclick="setExpression('surprised')">Surprised 😮</button>
-            <button onclick="setExpression('aa')">Lip Sync 🗣️</button>
+            <button onclick="setExpression('wink')">Wink 😉</button>
         </div>
     </div>
 
     <script>
-        let scene, camera, renderer, avatarMesh;
+        let scene, camera, renderer, avatarGroup, eyeLeft, eyeRight, mouth, hairGroup;
 
         function initStage() {
             const canvas = document.getElementById('vrmCanvas');
             scene = new THREE.Scene();
             
             camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.1, 100.0);
-            camera.position.set(0, 1.4, 1.4);
+            camera.position.set(0, 1.45, 1.25);
 
             renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true });
             renderer.setSize(window.innerWidth, window.innerHeight);
             renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-            // Lighting
-            const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+            // Dramatic Soft Lighting
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
             scene.add(ambientLight);
 
-            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
-            dirLight.position.set(1, 2, 1);
-            scene.add(dirLight);
+            const keyLight = new THREE.DirectionalLight(0xffffff, 0.9);
+            keyLight.position.set(1, 2, 1.5);
+            scene.add(keyLight);
 
-            const pointLight = new THREE.PointLight(0xec4899, 1.2, 10);
-            pointLight.position.set(-1, 1.5, 0.5);
-            scene.add(pointLight);
+            const fillLight = new THREE.PointLight(0xec4899, 1.5, 10);
+            fillLight.position.set(-1.2, 1.5, 0.8);
+            scene.add(fillLight);
 
-            // Procedural Stylized 3D Avatar Placeholder Stage
-            const headGeo = new THREE.SphereGeometry(0.18, 32, 32);
-            const headMat = new THREE.MeshStandardMaterial({ color: 0xffdbac, roughness: 0.4 });
-            const head = new THREE.Mesh(headGeo, headMat);
-            head.position.set(0, 1.4, 0);
+            avatarGroup = new THREE.Group();
 
-            const bodyGeo = new THREE.CylinderGeometry(0.14, 0.18, 0.6, 32);
-            const bodyMat = new THREE.MeshStandardMaterial({ color: 0x8b5cf6, roughness: 0.5 });
-            const body = new THREE.Mesh(bodyGeo, bodyMat);
-            body.position.set(0, 1.0, 0);
+            // Head (Skin Material)
+            const headGeo = new THREE.SphereGeometry(0.20, 32, 32);
+            headGeo.scale(1, 1.15, 0.95);
+            const skinMat = new THREE.MeshStandardMaterial({ color: 0xffe4d6, roughness: 0.35 });
+            const head = new THREE.Mesh(headGeo, skinMat);
+            head.position.set(0, 1.45, 0);
+            avatarGroup.add(head);
 
-            const hairGeo = new THREE.SphereGeometry(0.20, 32, 32);
-            const hairMat = new THREE.MeshStandardMaterial({ color: 0x3b0764, roughness: 0.6 });
-            const hair = new THREE.Mesh(hairGeo, hairMat);
-            hair.position.set(0, 1.43, -0.02);
+            // Eyes (Detailed Anime Pupils)
+            const eyeGeo = new THREE.SphereGeometry(0.035, 16, 16);
+            const eyeMat = new THREE.MeshStandardMaterial({ color: 0x8b5cf6, roughness: 0.1, metalness: 0.1 });
+            
+            eyeLeft = new THREE.Mesh(eyeGeo, eyeMat);
+            eyeLeft.position.set(-0.07, 1.47, 0.17);
+            avatarGroup.add(eyeLeft);
 
-            avatarMesh = new THREE.Group();
-            avatarMesh.add(head);
-            avatarMesh.add(body);
-            avatarMesh.add(hair);
-            scene.add(avatarMesh);
+            eyeRight = new THREE.Mesh(eyeGeo, eyeMat);
+            eyeRight.position.set(0.07, 1.47, 0.17);
+            avatarGroup.add(eyeRight);
 
+            // Eye Highlights
+            const hlGeo = new THREE.SphereGeometry(0.01, 8, 8);
+            const hlMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            const hlL = new THREE.Mesh(hlGeo, hlMat);
+            hlL.position.set(-0.065, 1.48, 0.20);
+            avatarGroup.add(hlL);
+            const hlR = new THREE.Mesh(hlGeo, hlMat);
+            hlR.position.set(0.075, 1.48, 0.20);
+            avatarGroup.add(hlR);
+
+            // Cheeks (Blush)
+            const blushGeo = new THREE.PlaneGeometry(0.06, 0.03);
+            const blushMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.4, side: THREE.DoubleSide });
+            const blushL = new THREE.Mesh(blushGeo, blushMat);
+            blushL.position.set(-0.09, 1.42, 0.18);
+            avatarGroup.add(blushL);
+            const blushR = new THREE.Mesh(blushGeo, blushMat);
+            blushR.position.set(0.09, 1.42, 0.18);
+            avatarGroup.add(blushR);
+
+            // Mouth
+            const mouthGeo = new THREE.RingGeometry(0.01, 0.025, 16, 1, 0, Math.PI);
+            const mouthMat = new THREE.MeshBasicMaterial({ color: 0xe11d48, side: THREE.DoubleSide });
+            mouth = new THREE.Mesh(mouthGeo, mouthMat);
+            mouth.position.set(0, 1.38, 0.19);
+            mouth.rotation.x = Math.PI;
+            avatarGroup.add(mouth);
+
+            // Stylized Hair (Bangs + Twin Tails)
+            hairGroup = new THREE.Group();
+            const hairMat = new THREE.MeshStandardMaterial({ color: 0x3b0764, roughness: 0.4 });
+            
+            // Hair Cap
+            const capGeo = new THREE.SphereGeometry(0.22, 32, 32);
+            const cap = new THREE.Mesh(capGeo, hairMat);
+            cap.position.set(0, 1.48, -0.02);
+            hairGroup.add(cap);
+
+            // Bangs
+            const bangGeo = new THREE.ConeGeometry(0.05, 0.18, 16);
+            for (let i = -3; i <= 3; i++) {
+                const bang = new THREE.Mesh(bangGeo, hairMat);
+                bang.position.set(i * 0.035, 1.56, 0.17);
+                bang.rotation.z = i * -0.1;
+                bang.rotation.x = 0.3;
+                hairGroup.add(bang);
+            }
+
+            // Twin Tails
+            const tailGeo = new THREE.CylinderGeometry(0.02, 0.06, 0.45, 16);
+            const tailL = new THREE.Mesh(tailGeo, hairMat);
+            tailL.position.set(-0.20, 1.40, -0.05);
+            tailL.rotation.z = 0.4;
+            hairGroup.add(tailL);
+
+            const tailR = new THREE.Mesh(tailGeo, hairMat);
+            tailR.position.set(0.20, 1.40, -0.05);
+            tailR.rotation.z = -0.4;
+            hairGroup.add(tailR);
+
+            avatarGroup.add(hairGroup);
+
+            // Neck & Shoulders / Dress
+            const neckGeo = new THREE.CylinderGeometry(0.05, 0.06, 0.1, 16);
+            const neck = new THREE.Mesh(neckGeo, skinMat);
+            neck.position.set(0, 1.28, 0);
+            avatarGroup.add(neck);
+
+            // Stylized Dress
+            const dressGeo = new THREE.CylinderGeometry(0.12, 0.28, 0.55, 32);
+            const dressMat = new THREE.MeshStandardMaterial({ color: 0x8b5cf6, roughness: 0.3, metalness: 0.1 });
+            const dress = new THREE.Mesh(dressGeo, dressMat);
+            dress.position.set(0, 0.95, 0);
+            avatarGroup.add(dress);
+
+            scene.add(avatarGroup);
             animate();
         }
 
         function animate() {
             requestAnimationFrame(animate);
-            if (avatarMesh) {
-                avatarMesh.rotation.y = Math.sin(Date.now() * 0.001) * 0.15;
-                avatarMesh.position.y = Math.sin(Date.now() * 0.002) * 0.01;
+            const time = Date.now() * 0.0015;
+
+            if (avatarGroup) {
+                // Natural Idle Sway & Breath
+                avatarGroup.rotation.y = Math.sin(time * 0.8) * 0.12;
+                avatarGroup.position.y = Math.sin(time * 1.5) * 0.008;
+
+                // Subtle Hair Physics
+                if (hairGroup) {
+                    hairGroup.rotation.z = Math.sin(time * 2.0) * 0.02;
+                }
             }
+
+            // Random Eye Blink
+            if (Math.random() < 0.008 && eyeLeft && eyeRight) {
+                eyeLeft.scale.y = 0.1;
+                eyeRight.scale.y = 0.1;
+                setTimeout(() => {
+                    if (eyeLeft && eyeRight) {
+                        eyeLeft.scale.y = 1.0;
+                        eyeRight.scale.y = 1.0;
+                    }
+                }, 120);
+            }
+
             if (renderer && scene && camera) {
                 renderer.render(scene, camera);
             }
         }
 
         function setExpression(name) {
-            if (avatarMesh) {
-                avatarMesh.scale.set(1.05, 1.05, 1.05);
-                setTimeout(() => avatarMesh.scale.set(1, 1, 1), 200);
+            if (!avatarGroup) return;
+            if (name === 'smile') {
+                mouth.scale.set(1.4, 1.2, 1);
+            } else if (name === 'blush') {
+                avatarGroup.position.y += 0.02;
+                setTimeout(() => avatarGroup.position.y -= 0.02, 200);
+            } else if (name === 'surprised') {
+                mouth.scale.set(1.8, 1.8, 1);
+            } else if (name === 'wink') {
+                eyeLeft.scale.y = 0.1;
+                setTimeout(() => eyeLeft.scale.y = 1.0, 500);
             }
         }
 
