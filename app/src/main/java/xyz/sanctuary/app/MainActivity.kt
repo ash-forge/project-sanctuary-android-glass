@@ -1,9 +1,10 @@
 package xyz.sanctuary.app
 
 import android.os.Bundle
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -187,7 +189,7 @@ object SanctuaryNetwork {
     }
 }
 
-enum class MobileTab { CHAT, PARTNER, WARDROBE, PROFILE, FORTUNE }
+enum class MobileTab { CHAT, AVATAR_3D, PARTNER, WARDROBE, PROFILE, FORTUNE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -271,31 +273,31 @@ fun SanctuaryMainScreen() {
                     selected = selectedTab == MobileTab.CHAT,
                     onClick = { selectedTab = MobileTab.CHAT },
                     icon = { Text("💬") },
-                    label = { Text("Chat", fontSize = 11.sp) }
+                    label = { Text("Chat", fontSize = 10.sp) }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == MobileTab.AVATAR_3D,
+                    onClick = { selectedTab = MobileTab.AVATAR_3D },
+                    icon = { Text("💃") },
+                    label = { Text("3D Avatar", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == MobileTab.PARTNER,
                     onClick = { selectedTab = MobileTab.PARTNER },
                     icon = { Text("💕") },
-                    label = { Text("Partner", fontSize = 11.sp) }
+                    label = { Text("Partner", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == MobileTab.WARDROBE,
                     onClick = { selectedTab = MobileTab.WARDROBE },
                     icon = { Text("👗") },
-                    label = { Text("Wardrobe", fontSize = 11.sp) }
+                    label = { Text("Wardrobe", fontSize = 10.sp) }
                 )
                 NavigationBarItem(
                     selected = selectedTab == MobileTab.PROFILE,
                     onClick = { selectedTab = MobileTab.PROFILE },
                     icon = { Text("👤") },
-                    label = { Text("Profile", fontSize = 11.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == MobileTab.FORTUNE,
-                    onClick = { selectedTab = MobileTab.FORTUNE },
-                    icon = { Text("🔮") },
-                    label = { Text("Fortune", fontSize = 11.sp) }
+                    label = { Text("Profile", fontSize = 10.sp) }
                 )
             }
         },
@@ -392,6 +394,34 @@ fun SanctuaryMainScreen() {
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
                         ) {
                             Text("Send", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                MobileTab.AVATAR_3D -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Text("💃 Interactive 3D Avatar Stage", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                        Text("Real-time WebGL 3D VRM rendering", fontSize = 12.sp, color = Color.Gray)
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Card(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            colors = CardDefaults.cardColors(containerColor = Color.Black)
+                        ) {
+                            AndroidView(
+                                factory = { context ->
+                                    WebView(context).apply {
+                                        webViewClient = WebViewClient()
+                                        settings.javaScriptEnabled = true
+                                        settings.domStorageEnabled = true
+                                        loadUrl("${SanctuaryNetwork.serverBaseUrl}/index.html#tab-avatar3d")
+                                    }
+                                },
+                                update = { webView ->
+                                    webView.loadUrl("${SanctuaryNetwork.serverBaseUrl}/index.html#tab-avatar3d")
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
                     }
                 }
