@@ -1002,32 +1002,53 @@ fun buildFormattedActionText(text: String, isUser: Boolean): androidx.compose.ui
     val normalColor = Color.White
 
     return androidx.compose.ui.text.buildAnnotatedString {
-        val pattern = java.util.regex.Pattern.compile("(\\*.*?\\*|\\(.*?\\))")
-        val matcher = pattern.matcher(text)
-        var lastIdx = 0
+        var inQuotes = false
+        var i = 0
+        val n = text.length
 
-        while (matcher.find()) {
-            val start = matcher.start()
-            val end = matcher.end()
-            if (start > lastIdx) {
+        while (i < n) {
+            val ch = text[i]
+
+            if (ch == '"') {
+                inQuotes = !inQuotes
                 withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
-                    append(text.substring(lastIdx, start))
+                    append(ch)
                 }
-            }
-            withStyle(
-                style = androidx.compose.ui.text.SpanStyle(
-                    fontStyle = FontStyle.Italic,
-                    color = actionColor
-                )
-            ) {
-                append(text.substring(start, end))
-            }
-            lastIdx = end
-        }
-
-        if (lastIdx < text.length) {
-            withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
-                append(text.substring(lastIdx))
+                i++
+            } else if (ch == '(') {
+                val endParen = text.indexOf(')', i)
+                if (endParen != -1) {
+                    val parenText = text.substring(i, endParen + 1)
+                    withStyle(style = androidx.compose.ui.text.SpanStyle(fontStyle = FontStyle.Italic, color = actionColor)) {
+                        append(parenText)
+                    }
+                    i = endParen + 1
+                } else {
+                    withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
+                        append(ch)
+                    }
+                    i++
+                }
+            } else if (ch == '*') {
+                val endStar = text.indexOf('*', i + 1)
+                if (endStar != -1) {
+                    val starText = text.substring(i, endStar + 1)
+                    val targetColor = if (inQuotes) normalColor else actionColor
+                    withStyle(style = androidx.compose.ui.text.SpanStyle(fontStyle = FontStyle.Italic, color = targetColor)) {
+                        append(starText)
+                    }
+                    i = endStar + 1
+                } else {
+                    withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
+                        append(ch)
+                    }
+                    i++
+                }
+            } else {
+                withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
+                    append(ch)
+                }
+                i++
             }
         }
     }
