@@ -455,3 +455,4 @@ int xml data_extraction_rules 0x7f0c0001
 int xml haven_wallpaper 0x7f0c0002
 int xml haven_widget_info 0x7f0c0003
 int xml network_security_config 0x7f0c0004
+int xml sanctuary_widget_info 0x7f0c0005

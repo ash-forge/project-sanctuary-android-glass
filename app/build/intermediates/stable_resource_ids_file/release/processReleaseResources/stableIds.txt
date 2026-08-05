@@ -338,6 +338,7 @@ xyz.sanctuary.app:id/tag_window_insets_animation_callback = 0x7f050065
 xyz.sanctuary.app:id/chronometer = 0x7f050030
 xyz.sanctuary.app:id/locale = 0x7f050047
 xyz.sanctuary.app:attr/embeddingDividerType = 0x7f010009
+xyz.sanctuary.app:xml/sanctuary_widget_info = 0x7f0c0005
 xyz.sanctuary.app:id/always = 0x7f050027
 xyz.sanctuary.app:attr/dragRangeMinRatio = 0x7f010007
 xyz.sanctuary.app:attr/fontVariationSettings = 0x7f010018

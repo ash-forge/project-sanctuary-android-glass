@@ -20,3 +20,4 @@ xml data_extraction_rules
 xml haven_wallpaper
 xml haven_widget_info
 xml network_security_config
+xml sanctuary_widget_info

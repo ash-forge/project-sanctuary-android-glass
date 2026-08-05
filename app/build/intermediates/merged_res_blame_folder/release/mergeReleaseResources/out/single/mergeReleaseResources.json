@@ -1,5 +1,9 @@
 [
     {
+        "merged": "xyz.sanctuary.app-release-35:/xml_sanctuary_widget_info.xml.flat",
+        "source": "xyz.sanctuary.app-main-36:/xml/sanctuary_widget_info.xml"
+    },
+    {
         "merged": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-release-35:\\xml_haven_wallpaper.xml.flat",
         "source": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-main-36:\\xml\\haven_wallpaper.xml"
     },
@@ -32,16 +36,16 @@
         "source": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-main-36:\\drawable\\haven_logo_foreground.png"
     },
     {
-        "merged": "xyz.sanctuary.app-release-35:/xml_network_security_config.xml.flat",
-        "source": "xyz.sanctuary.app-main-36:/xml/network_security_config.xml"
-    },
-    {
         "merged": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-release-35:\\drawable_ic_launcher_foreground.xml.flat",
         "source": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-main-36:\\drawable\\ic_launcher_foreground.xml"
     },
     {
         "merged": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-release-35:\\xml_haven_widget_info.xml.flat",
         "source": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-main-36:\\xml\\haven_widget_info.xml"
+    },
+    {
+        "merged": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-release-35:\\xml_network_security_config.xml.flat",
+        "source": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-main-36:\\xml\\network_security_config.xml"
     },
     {
         "merged": "C:\\Users\\admin\\.gradle\\daemon\\9.1.0\\xyz.sanctuary.app-release-35:\\drawable_ic_launcher_background.xml.flat",
