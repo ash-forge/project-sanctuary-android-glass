@@ -123,7 +123,7 @@ object SanctuaryNetwork {
     suspend fun sendMessage(message: String, cardId: String = "default_card"): Pair<String, String?> = withContext(Dispatchers.IO) {
         try {
             val json = JSONObject().apply {
-                put("conversationId", "mobile_session")
+                put("conversationId", "session_$cardId")
                 put("cardId", cardId)
                 put("message", message)
             }
@@ -325,33 +325,6 @@ fun SanctuaryMainScreen() {
 
     var galleryItems by remember { mutableStateOf(emptyList<GalleryItemMobile>()) }
 
-    LaunchedEffect(serverIp) {
-        SanctuaryNetwork.serverBaseUrl = if (serverIp.startsWith("http://")) serverIp else "http://$serverIp"
-        prefs.edit().putString("server_ip", serverIp).apply()
-
-        val loadedCards = SanctuaryNetwork.fetchCards()
-        if (loadedCards.isNotEmpty()) {
-            cards = loadedCards
-            activeCard = loadedCards[0]
-        }
-
-        val history = SanctuaryNetwork.fetchChatHistory("default_session")
-        if (history.isNotEmpty()) {
-            messages = history
-        }
-
-        galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
-
-        // Continuous cross-device sync loop (phone <-> web UI)
-        while (true) {
-            kotlinx.coroutines.delay(3000)
-            val updatedHistory = SanctuaryNetwork.fetchChatHistory("default_session")
-            if (updatedHistory.isNotEmpty() && updatedHistory.size != messages.size) {
-                messages = updatedHistory
-            }
-        }
-    }
-
     // Partner Status State
     var partnerGreeting by remember { mutableStateOf("Good day babe! ❤️") }
     var partnerActivity by remember { mutableStateOf("Relaxing") }
@@ -373,7 +346,24 @@ fun SanctuaryMainScreen() {
     var textInput by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
 
-    LaunchedEffect(activeCard) {
+    LaunchedEffect(serverIp) {
+        SanctuaryNetwork.serverBaseUrl = if (serverIp.startsWith("http://")) serverIp else "http://$serverIp"
+        prefs.edit().putString("server_ip", serverIp).apply()
+
+        val loadedCards = SanctuaryNetwork.fetchCards()
+        if (loadedCards.isNotEmpty()) {
+            cards = loadedCards
+            activeCard = loadedCards[0]
+        }
+    }
+
+    LaunchedEffect(activeCard, isSending) {
+        val sessionKey = "session_" + activeCard.id
+        val history = SanctuaryNetwork.fetchChatHistory(sessionKey)
+        if (history.isNotEmpty() && !isSending) {
+            messages = history
+        }
+
         val status = SanctuaryNetwork.fetchPartnerStatus(activeCard.id)
         if (status != null) {
             partnerGreeting = status.first
@@ -381,6 +371,17 @@ fun SanctuaryMainScreen() {
             activeMood = status.third
         }
         galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+
+        // Continuous cross-device sync loop (only pulls new messages when not actively typing/sending)
+        while (true) {
+            kotlinx.coroutines.delay(3000)
+            if (!isSending) {
+                val updatedHistory = SanctuaryNetwork.fetchChatHistory(sessionKey)
+                if (updatedHistory.isNotEmpty() && updatedHistory.size > messages.size) {
+                    messages = updatedHistory
+                }
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
