@@ -75,6 +75,25 @@ object SanctuaryNetwork {
         } catch (e: Exception) { null }
     }
 
+    suspend fun fetchChatHistory(convId: String): List<ChatMessageItem> = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder().url("$serverBaseUrl/api/chat/history/$convId").get().build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val array = org.json.JSONArray(resp.body?.string() ?: "[]")
+                    val list = mutableListOf<ChatMessageItem>()
+                    for (i in 0 until array.length()) {
+                        val obj = array.getJSONObject(i)
+                        val role = obj.optString("role", "user")
+                        val content = obj.optString("content", "")
+                        list.add(ChatMessageItem(role, content))
+                    }
+                    list
+                } else emptyList()
+            }
+        } catch (e: Exception) { emptyList() }
+    }
+
     suspend fun sendMessage(message: String): Pair<String, String?> = withContext(Dispatchers.IO) {
         try {
             val json = JSONObject().apply {
@@ -201,9 +220,23 @@ fun SanctuaryMainScreen() {
     var serverIp by remember { mutableStateOf(prefs.getString("server_ip", "100.95.198.162:5200") ?: "100.95.198.162:5200") }
     var isConfiguringServer by remember { mutableStateOf(false) }
 
+    var messages by remember {
+        mutableStateOf(
+            listOf(
+                ChatMessageItem("assistant", "Hey babe! Welcome to Project Sanctuary on mobile. Everything stays 100% private on your home hardware. How can I help today?")
+            )
+        )
+    }
+
     LaunchedEffect(serverIp) {
         SanctuaryNetwork.serverBaseUrl = if (serverIp.startsWith("http://")) serverIp else "http://$serverIp"
         prefs.edit().putString("server_ip", serverIp).apply()
+
+        // Fetch persistent chat history from SQLite DB
+        val history = SanctuaryNetwork.fetchChatHistory("mobile_session")
+        if (history.isNotEmpty()) {
+            messages = history
+        }
     }
 
     // Partner Status State
@@ -224,13 +257,6 @@ fun SanctuaryMainScreen() {
     // Fortune State
     var fortuneText by remember { mutableStateOf("Tap button below to get today's fortune!") }
 
-    var messages by remember {
-        mutableStateOf(
-            listOf(
-                ChatMessageItem("assistant", "Hey babe! Welcome to Project Sanctuary on mobile. Everything stays 100% private on your home hardware. How can I help today?")
-            )
-        )
-    }
     var textInput by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
 
