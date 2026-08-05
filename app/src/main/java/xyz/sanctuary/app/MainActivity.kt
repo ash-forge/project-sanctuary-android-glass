@@ -58,8 +58,21 @@ object SanctuaryNetwork {
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    // Default to localhost emulator IP (10.0.2.2) or local Wi-Fi IP
+    // Default to localhost emulator IP (10.0.2.2) or local Wi-Fi / Mesh VPN IP
     var serverBaseUrl = "http://10.0.2.2:5200"
+
+    suspend fun autoDetectNetworkInfo(): String? = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder().url("$serverBaseUrl/api/network/info").get().build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val respStr = resp.body?.string() ?: ""
+                    val json = JSONObject(respStr)
+                    json.optString("recommendedUrl", null)
+                } else null
+            }
+        } catch (e: Exception) { null }
+    }
 
     suspend fun sendMessage(message: String): Pair<String, String?> = withContext(Dispatchers.IO) {
         try {
@@ -90,6 +103,42 @@ object SanctuaryNetwork {
         } catch (e: Exception) {
             Pair("Network error: ${e.localizedMessage ?: "Unable to connect to Sanctuary Server"}", null)
         }
+    }
+
+    suspend fun requestSelfie(outfit: String, setting: String): Pair<String, String?> = withContext(Dispatchers.IO) {
+        try {
+            val json = JSONObject().apply {
+                put("cardId", "default_card")
+                put("outfit", outfit)
+                put("setting", setting)
+            }
+            val body = json.toString().toRequestBody("application/json".toMediaType())
+            val request = Request.Builder().url("$serverBaseUrl/api/partner/request-selfie").post(body).build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val jsonResp = JSONObject(resp.body?.string() ?: "")
+                    val url = serverBaseUrl + jsonResp.getString("url")
+                    val msg = jsonResp.optString("message", "Here's a selfie for you babe! ❤️")
+                    Pair(msg, url)
+                } else Pair("Selfie render error", null)
+            }
+        } catch (e: Exception) { Pair("Network error: ${e.localizedMessage}", null) }
+    }
+
+    suspend fun sendGift(giftName: String): String = withContext(Dispatchers.IO) {
+        try {
+            val json = JSONObject().apply {
+                put("cardId", "default_card")
+                put("giftName", giftName)
+            }
+            val body = json.toString().toRequestBody("application/json".toMediaType())
+            val request = Request.Builder().url("$serverBaseUrl/api/partner/send-gift").post(body).build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    JSONObject(resp.body?.string() ?: "").optString("reply", "Thank you babe! ❤️")
+                } else "Gift error"
+            }
+        } catch (e: Exception) { "Network error: ${e.localizedMessage}" }
     }
 }
 
