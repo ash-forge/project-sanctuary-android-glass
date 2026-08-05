@@ -518,6 +518,7 @@ fun SanctuaryMainScreen() {
                         Spacer(modifier = Modifier.height(12.dp))
 
                         var isListening by remember { mutableStateOf(false) }
+                        var isAutoSpeakEnabled by remember { mutableStateOf(false) }
                         val ttsHelper = remember { TextToSpeechHelper(context) }
                         val sttHelper = remember {
                             SpeechToTextHelper(
@@ -533,7 +534,9 @@ fun SanctuaryMainScreen() {
                                         coroutineScope.launch {
                                             val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
                                             messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
-                                            ttsHelper.speak(reply)
+                                            if (isAutoSpeakEnabled) {
+                                                ttsHelper.speak(reply)
+                                            }
                                             isSending = false
                                         }
                                     }
@@ -564,6 +567,15 @@ fun SanctuaryMainScreen() {
                                 Text(if (isListening) "🎙️🔴" else "🎙️", fontSize = 20.sp)
                             }
 
+                            IconButton(
+                                onClick = {
+                                    isAutoSpeakEnabled = !isAutoSpeakEnabled
+                                    actionStatus = if (isAutoSpeakEnabled) "Auto-Speak Voice ON 🔊" else "Auto-Speak Voice OFF 🔇"
+                                }
+                            ) {
+                                Text(if (isAutoSpeakEnabled) "🔊" else "🔇", fontSize = 18.sp)
+                            }
+
                             Spacer(modifier = Modifier.width(4.dp))
 
                             OutlinedTextField(
@@ -586,7 +598,9 @@ fun SanctuaryMainScreen() {
                                                 coroutineScope.launch {
                                                     val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
                                                     messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
-                                                    ttsHelper.speak(reply)
+                                                    if (isAutoSpeakEnabled) {
+                                                        ttsHelper.speak(reply)
+                                                    }
                                                     if (selfieUrl != null) {
                                                         galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
                                                     }
@@ -622,7 +636,9 @@ fun SanctuaryMainScreen() {
                                         coroutineScope.launch {
                                             val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
                                             messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
-                                            ttsHelper.speak(reply)
+                                            if (isAutoSpeakEnabled) {
+                                                ttsHelper.speak(reply)
+                                            }
                                             if (selfieUrl != null) {
                                                 galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
                                             }
