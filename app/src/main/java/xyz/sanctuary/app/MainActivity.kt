@@ -1002,23 +1002,32 @@ fun buildFormattedActionText(text: String, isUser: Boolean): androidx.compose.ui
     val normalColor = Color.White
 
     return androidx.compose.ui.text.buildAnnotatedString {
-        val parts = text.split("*")
-        for (i in parts.indices) {
-            val part = parts[i]
-            if (part.isEmpty()) continue
-            if (i % 2 == 1) {
-                withStyle(
-                    style = androidx.compose.ui.text.SpanStyle(
-                        fontStyle = FontStyle.Italic,
-                        color = actionColor
-                    )
-                ) {
-                    append("*$part*")
-                }
-            } else {
+        val pattern = java.util.regex.Pattern.compile("(\\*.*?\\*|\\(.*?\\))")
+        val matcher = pattern.matcher(text)
+        var lastIdx = 0
+
+        while (matcher.find()) {
+            val start = matcher.start()
+            val end = matcher.end()
+            if (start > lastIdx) {
                 withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
-                    append(part)
+                    append(text.substring(lastIdx, start))
                 }
+            }
+            withStyle(
+                style = androidx.compose.ui.text.SpanStyle(
+                    fontStyle = FontStyle.Italic,
+                    color = actionColor
+                )
+            ) {
+                append(text.substring(start, end))
+            }
+            lastIdx = end
+        }
+
+        if (lastIdx < text.length) {
+            withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
+                append(text.substring(lastIdx))
             }
         }
     }
