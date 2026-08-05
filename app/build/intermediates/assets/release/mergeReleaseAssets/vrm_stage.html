@@ -58,20 +58,33 @@
 
             avatarGroup = new THREE.Group();
 
-            // Try loading custom uploaded VRM / GLTF model from server
+            // Try loading realistic 3D character avatar GLB model
             if (typeof THREE.GLTFLoader !== 'undefined') {
                 const loader = new THREE.GLTFLoader();
                 loader.load(
-                    serverUrl + '/api/avatar/model/default_card',
+                    'models/default_avatar.glb',
                     function(gltf) {
                         const customModel = gltf.scene;
-                        customModel.position.set(0, 0, 0);
+                        customModel.position.set(0, -0.6, 0);
+                        customModel.scale.set(1.1, 1.1, 1.1);
                         avatarGroup.add(customModel);
-                        document.getElementById('statusBadge').innerText = "Loaded Custom 3D VRM Model 💃";
+                        document.getElementById('statusBadge').innerText = "3D Avatar Engine Active • Riley Jensen 💃";
                     },
                     undefined,
                     function(error) {
-                        buildStylizedAvatar();
+                        loader.load(
+                            serverUrl + '/api/avatar/model/default_card',
+                            function(gltf) {
+                                const customModel = gltf.scene;
+                                customModel.position.set(0, -0.6, 0);
+                                avatarGroup.add(customModel);
+                                document.getElementById('statusBadge').innerText = "Loaded Custom 3D VRM Model 💃";
+                            },
+                            undefined,
+                            function(err) {
+                                buildStylizedAvatar();
+                            }
+                        );
                     }
                 );
             } else {
