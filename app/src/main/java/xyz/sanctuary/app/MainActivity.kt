@@ -6,6 +6,7 @@ import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -29,6 +30,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -59,6 +61,7 @@ fun SanctuaryAppTheme(content: @Composable () -> Unit) {
 
 data class ChatMessageItem(val role: String, val content: String, val imageUrl: String? = null)
 data class GalleryItemMobile(val id: String, val imageUrl: String, val caption: String, val isFavorite: Boolean)
+data class CharacterCardMobile(val id: String, val name: String, val tagline: String)
 
 object SanctuaryNetwork {
     private val client = OkHttpClient.Builder()
@@ -85,7 +88,7 @@ object SanctuaryNetwork {
             val request = Request.Builder().url("$serverBaseUrl/api/chat/history/$convId").get().build()
             client.newCall(request).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val array = org.json.JSONArray(resp.body?.string() ?: "[]")
+                    val array = JSONArray(resp.body?.string() ?: "[]")
                     val list = mutableListOf<ChatMessageItem>()
                     for (i in 0 until array.length()) {
                         val obj = array.getJSONObject(i)
@@ -99,11 +102,11 @@ object SanctuaryNetwork {
         } catch (e: Exception) { emptyList() }
     }
 
-    suspend fun sendMessage(message: String): Pair<String, String?> = withContext(Dispatchers.IO) {
+    suspend fun sendMessage(message: String, cardId: String = "default_card"): Pair<String, String?> = withContext(Dispatchers.IO) {
         try {
             val json = JSONObject().apply {
                 put("conversationId", "mobile_session")
-                put("cardId", "default_card")
+                put("cardId", cardId)
                 put("message", message)
             }
             val body = json.toString().toRequestBody("application/json".toMediaType())
@@ -124,9 +127,9 @@ object SanctuaryNetwork {
         }
     }
 
-    suspend fun fetchPartnerStatus(): Triple<String, String, String>? = withContext(Dispatchers.IO) {
+    suspend fun fetchPartnerStatus(cardId: String = "default_card"): Triple<String, String, String>? = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url("$serverBaseUrl/api/partner/status/default_card").get().build()
+            val request = Request.Builder().url("$serverBaseUrl/api/partner/status/$cardId").get().build()
             client.newCall(request).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val json = JSONObject(resp.body?.string() ?: "")
@@ -138,6 +141,56 @@ object SanctuaryNetwork {
                 } else null
             }
         } catch (e: Exception) { null }
+    }
+
+    suspend fun fetchCards(): List<CharacterCardMobile> = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder().url("$serverBaseUrl/api/partner/cards").get().build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val array = JSONArray(resp.body?.string() ?: "[]")
+                    val list = mutableListOf<CharacterCardMobile>()
+                    for (i in 0 until array.length()) {
+                        val obj = array.getJSONObject(i)
+                        list.add(
+                            CharacterCardMobile(
+                                id = obj.optString("id", "default_card"),
+                                name = obj.optString("name", "Riley Jensen"),
+                                tagline = obj.optString("tagline", "Devoted Virtual Partner")
+                            )
+                        )
+                    }
+                    if (list.isEmpty()) {
+                        list.add(CharacterCardMobile("default_card", "Riley Jensen", "Devoted Virtual Partner"))
+                    }
+                    list
+                } else listOf(CharacterCardMobile("default_card", "Riley Jensen", "Devoted Virtual Partner"))
+            }
+        } catch (e: Exception) {
+            listOf(CharacterCardMobile("default_card", "Riley Jensen", "Devoted Virtual Partner"))
+        }
+    }
+
+    suspend fun fetchGallery(cardId: String = "default_card"): List<GalleryItemMobile> = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder().url("$serverBaseUrl/api/partner/gallery/$cardId").get().build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val array = JSONArray(resp.body?.string() ?: "[]")
+                    val list = mutableListOf<GalleryItemMobile>()
+                    for (i in 0 until array.length()) {
+                        val obj = array.getJSONObject(i)
+                        val id = obj.optString("id", i.toString())
+                        val rawUrl = obj.optString("imageUrl", "")
+                        val fullUrl = if (rawUrl.startsWith("http")) rawUrl else serverBaseUrl + rawUrl
+                        val caption = obj.optString("caption", "Selfie")
+                        val fav = obj.optBoolean("isFavorite", false)
+                        list.add(GalleryItemMobile(id, fullUrl, caption, fav))
+                    }
+                    list
+                } else emptyList()
+            }
+        } catch (e: Exception) { emptyList() }
     }
 
     suspend fun setPartnerMood(mood: String): Boolean = withContext(Dispatchers.IO) {
@@ -225,7 +278,7 @@ object SanctuaryNetwork {
     }
 }
 
-enum class MobileTab { CHAT, AVATAR_3D, PARTNER, WARDROBE, PROFILE, FORTUNE }
+enum class MobileTab { CHAT, GALLERY, AVATAR_3D, PARTNER, WARDROBE, PROFILE, FORTUNE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -233,9 +286,14 @@ fun SanctuaryMainScreen() {
     val context = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { context.getSharedPreferences("sanctuary_prefs", android.content.Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
+    var isDrawerOpen by remember { mutableStateOf(false) }
+
     var selectedTab by remember { mutableStateOf(MobileTab.CHAT) }
     var serverIp by remember { mutableStateOf(prefs.getString("server_ip", "100.95.198.162:5200") ?: "100.95.198.162:5200") }
     var isConfiguringServer by remember { mutableStateOf(false) }
+
+    var cards by remember { mutableStateOf(listOf(CharacterCardMobile("default_card", "Riley Jensen", "Devoted Virtual Partner"))) }
+    var activeCard by remember { mutableStateOf(cards[0]) }
 
     var messages by remember {
         mutableStateOf(
@@ -245,14 +303,24 @@ fun SanctuaryMainScreen() {
         )
     }
 
+    var galleryItems by remember { mutableStateOf(emptyList<GalleryItemMobile>()) }
+
     LaunchedEffect(serverIp) {
         SanctuaryNetwork.serverBaseUrl = if (serverIp.startsWith("http://")) serverIp else "http://$serverIp"
         prefs.edit().putString("server_ip", serverIp).apply()
+
+        val loadedCards = SanctuaryNetwork.fetchCards()
+        if (loadedCards.isNotEmpty()) {
+            cards = loadedCards
+            activeCard = loadedCards[0]
+        }
 
         val history = SanctuaryNetwork.fetchChatHistory("mobile_session")
         if (history.isNotEmpty()) {
             messages = history
         }
+
+        galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
     }
 
     // Partner Status State
@@ -276,396 +344,496 @@ fun SanctuaryMainScreen() {
     var textInput by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
-        val status = SanctuaryNetwork.fetchPartnerStatus()
+    LaunchedEffect(activeCard) {
+        val status = SanctuaryNetwork.fetchPartnerStatus(activeCard.id)
         if (status != null) {
             partnerGreeting = status.first
             partnerActivity = status.second
             activeMood = status.third
         }
+        galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("Sanctuary Mobile", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
-                        Text("100% Offline & Private Engine", fontSize = 11.sp, color = Color(0xFF10B981))
-                    }
-                },
-                actions = {
-                    IconButton(onClick = {
-                        coroutineScope.launch {
-                            val auto = SanctuaryNetwork.autoDetectNetworkInfo()
-                            if (auto != null) {
-                                SanctuaryNetwork.serverBaseUrl = auto
-                                serverIp = auto.removePrefix("http://")
-                                actionStatus = "Auto-detected server IP: $auto"
-                            } else {
-                                actionStatus = "Auto-detect failed. Please type IP."
-                            }
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { isDrawerOpen = true }) {
+                            Text("☰", fontSize = 22.sp, color = Color.White)
                         }
-                    }) {
-                        Text("📡", fontSize = 18.sp)
-                    }
-                    IconButton(onClick = { isConfiguringServer = !isConfiguringServer }) {
-                        Text("⚙️", fontSize = 18.sp)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B0D13))
-            )
-        },
-        bottomBar = {
-            NavigationBar(containerColor = Color(0xFF161B26)) {
-                NavigationBarItem(
-                    selected = selectedTab == MobileTab.CHAT,
-                    onClick = { selectedTab = MobileTab.CHAT },
-                    icon = { Text("💬") },
-                    label = { Text("Chat", fontSize = 10.sp) }
+                    },
+                    title = {
+                        Column {
+                            Text(activeCard.name, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
+                            Text("100% Offline & Private Engine", fontSize = 11.sp, color = Color(0xFF10B981))
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            coroutineScope.launch {
+                                val auto = SanctuaryNetwork.autoDetectNetworkInfo()
+                                if (auto != null) {
+                                    SanctuaryNetwork.serverBaseUrl = auto
+                                    serverIp = auto.removePrefix("http://")
+                                    actionStatus = "Auto-detected server IP: $auto"
+                                } else {
+                                    actionStatus = "Auto-detect failed. Please type IP."
+                                }
+                            }
+                        }) {
+                            Text("📡", fontSize = 18.sp)
+                        }
+                        IconButton(onClick = { isConfiguringServer = !isConfiguringServer }) {
+                            Text("⚙️", fontSize = 18.sp)
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color(0xFF0B0D13))
                 )
-                NavigationBarItem(
-                    selected = selectedTab == MobileTab.AVATAR_3D,
-                    onClick = { selectedTab = MobileTab.AVATAR_3D },
-                    icon = { Text("💃") },
-                    label = { Text("3D Avatar", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == MobileTab.PARTNER,
-                    onClick = { selectedTab = MobileTab.PARTNER },
-                    icon = { Text("💕") },
-                    label = { Text("Partner", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == MobileTab.WARDROBE,
-                    onClick = { selectedTab = MobileTab.WARDROBE },
-                    icon = { Text("👗") },
-                    label = { Text("Wardrobe", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == MobileTab.PROFILE,
-                    onClick = { selectedTab = MobileTab.PROFILE },
-                    icon = { Text("👤") },
-                    label = { Text("Profile", fontSize = 10.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == MobileTab.FORTUNE,
-                    onClick = { selectedTab = MobileTab.FORTUNE },
-                    icon = { Text("🔮") },
-                    label = { Text("Fortune", fontSize = 10.sp) }
-                )
-            }
-        },
-        containerColor = Color(0xFF0B0D13)
-    ) { padding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(16.dp)
-        ) {
-            if (isConfiguringServer) {
-                Card(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp)) {
-                        Text("Server IP Address", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        OutlinedTextField(
-                            value = serverIp,
-                            onValueChange = {
-                                serverIp = it
-                                SanctuaryNetwork.serverBaseUrl = "http://$it"
-                            },
-                            placeholder = { Text("100.95.198.162:5200 or 192.168.1.X:5200") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+            },
+            bottomBar = {
+                NavigationBar(containerColor = Color(0xFF161B26)) {
+                    NavigationBarItem(
+                        selected = selectedTab == MobileTab.CHAT,
+                        onClick = { selectedTab = MobileTab.CHAT },
+                        icon = { Text("💬") },
+                        label = { Text("Chat", fontSize = 10.sp) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MobileTab.GALLERY,
+                        onClick = { selectedTab = MobileTab.GALLERY },
+                        icon = { Text("🖼️") },
+                        label = { Text("Gallery", fontSize = 10.sp) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MobileTab.AVATAR_3D,
+                        onClick = { selectedTab = MobileTab.AVATAR_3D },
+                        icon = { Text("💃") },
+                        label = { Text("3D Avatar", fontSize = 10.sp) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MobileTab.PARTNER,
+                        onClick = { selectedTab = MobileTab.PARTNER },
+                        icon = { Text("💕") },
+                        label = { Text("Partner", fontSize = 10.sp) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MobileTab.WARDROBE,
+                        onClick = { selectedTab = MobileTab.WARDROBE },
+                        icon = { Text("👗") },
+                        label = { Text("Wardrobe", fontSize = 10.sp) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MobileTab.PROFILE,
+                        onClick = { selectedTab = MobileTab.PROFILE },
+                        icon = { Text("👤") },
+                        label = { Text("Profile", fontSize = 10.sp) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MobileTab.FORTUNE,
+                        onClick = { selectedTab = MobileTab.FORTUNE },
+                        icon = { Text("🔮") },
+                        label = { Text("Fortune", fontSize = 10.sp) }
+                    )
+                }
+            },
+            containerColor = Color(0xFF0B0D13)
+        ) { padding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(16.dp)
+            ) {
+                if (isConfiguringServer) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text("Server IP Address", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedTextField(
+                                value = serverIp,
+                                onValueChange = {
+                                    serverIp = it
+                                    SanctuaryNetwork.serverBaseUrl = "http://$it"
+                                },
+                                placeholder = { Text("100.95.198.162:5200 or 192.168.1.X:5200") },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
                     }
                 }
-            }
 
-            if (actionStatus.isNotBlank()) {
-                Text(actionStatus, fontSize = 12.sp, color = Color(0xFFEC4899), modifier = Modifier.padding(bottom = 8.dp))
-            }
+                if (actionStatus.isNotBlank()) {
+                    Text(actionStatus, fontSize = 12.sp, color = Color(0xFFEC4899), modifier = Modifier.padding(bottom = 8.dp))
+                }
 
-            when (selectedTab) {
-                MobileTab.CHAT -> {
-                    LazyColumn(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        items(messages) { msg ->
-                            ChatBubble(msg)
-                        }
-                        if (isSending) {
-                            item {
-                                Text("Riley Jensen is typing...", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(start = 8.dp))
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = textInput,
-                            onValueChange = { textInput = it },
-                            placeholder = { Text("Private message...", color = Color.Gray) },
+                when (selectedTab) {
+                    MobileTab.CHAT -> {
+                        LazyColumn(
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(24.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = Color(0xFF8B5CF6),
-                                unfocusedBorderColor = Color(0xFF262C3A),
-                                focusedContainerColor = Color(0xFF161B26),
-                                unfocusedContainerColor = Color(0xFF161B26),
-                                focusedTextColor = Color.White,
-                                unfocusedTextColor = Color.White
-                            )
-                        )
-
-                        Spacer(modifier = Modifier.width(8.dp))
-
-                        Button(
-                            onClick = {
-                                if (textInput.isNotBlank() && !isSending) {
-                                    val userText = textInput.trim()
-                                    messages = messages + ChatMessageItem("user", userText)
-                                    textInput = ""
-                                    isSending = true
-
-                                    coroutineScope.launch {
-                                        val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText)
-                                        messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
-                                        isSending = false
-                                    }
-                                }
-                            },
-                            enabled = !isSending,
-                            shape = RoundedCornerShape(24.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Text("Send", color = Color.White, fontWeight = FontWeight.Bold)
+                            items(messages) { msg ->
+                                ChatBubble(msg)
+                            }
+                            if (isSending) {
+                                item {
+                                    Text("${activeCard.name} is typing...", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(start = 8.dp))
+                                }
+                            }
                         }
-                    }
-                }
 
-                MobileTab.AVATAR_3D -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Text("💃 On-Device 3D Avatar Stage", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
-                        Text("100% On-Device GPU WebGL Engine (60 FPS)", fontSize = 12.sp, color = Color(0xFF10B981))
                         Spacer(modifier = Modifier.height(12.dp))
 
-                        Card(
-                            modifier = Modifier.fillMaxWidth().weight(1f),
-                            colors = CardDefaults.cardColors(containerColor = Color.Black)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AndroidView(
-                                factory = { context ->
-                                    WebView(context).apply {
-                                        webViewClient = WebViewClient()
-                                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-                                        settings.javaScriptEnabled = true
-                                        settings.domStorageEnabled = true
-                                        settings.allowFileAccess = true
-                                        settings.allowContentAccess = true
-                                        loadUrl("file:///android_asset/vrm_stage.html")
+                            OutlinedTextField(
+                                value = textInput,
+                                onValueChange = { textInput = it },
+                                placeholder = { Text("Private message...", color = Color.Gray) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(24.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color(0xFF8B5CF6),
+                                    unfocusedBorderColor = Color(0xFF262C3A),
+                                    focusedContainerColor = Color(0xFF161B26),
+                                    unfocusedContainerColor = Color(0xFF161B26),
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White
+                                )
+                            )
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Button(
+                                onClick = {
+                                    if (textInput.isNotBlank() && !isSending) {
+                                        val userText = textInput.trim()
+                                        messages = messages + ChatMessageItem("user", userText)
+                                        textInput = ""
+                                        isSending = true
+
+                                        coroutineScope.launch {
+                                            val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
+                                            messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
+                                            if (selfieUrl != null) {
+                                                galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+                                            }
+                                            isSending = false
+                                        }
                                     }
                                 },
-                                update = { webView ->
-                                    webView.loadUrl("file:///android_asset/vrm_stage.html")
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                                enabled = !isSending,
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                            ) {
+                                Text("Send", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
-                }
 
-                MobileTab.PARTNER -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Card(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text(partnerGreeting, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color(0xFFEC4899))
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text("Status: $partnerActivity", fontSize = 14.sp, color = Color.LightGray)
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text("Active Mood: $activeMood", fontSize = 12.sp, color = Color(0xFF10B981))
-                            }
-                        }
+                    MobileTab.GALLERY -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text("🖼️ ${activeCard.name}'s Photo Gallery", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                            Text("All offline Stable Diffusion selfies sent by your partner:", fontSize = 12.sp, color = Color.Gray)
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                        Text("Switch Active Mood", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        if (SanctuaryNetwork.setPartnerMood("CozyCaring")) {
-                                            activeMood = "CozyCaring"
-                                            actionStatus = "Mood switched to Cozy Caring 🥐"
+                            if (galleryItems.isEmpty()) {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text("No selfies received yet! Tap 'Request Instant Selfie' under Partner tab! 📷", color = Color.Gray, fontSize = 14.sp)
+                                }
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
+                                    items(galleryItems) { item ->
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
+                                        ) {
+                                            Column(modifier = Modifier.padding(8.dp)) {
+                                                Text(item.caption, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 12.sp)
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text("URL: ${item.imageUrl}", fontSize = 10.sp, color = Color(0xFF10B981))
+                                            }
                                         }
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF262C3A))
-                            ) {
-                                Text("Cozy 🥐", fontSize = 12.sp)
-                            }
-                            Button(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        if (SanctuaryNetwork.setPartnerMood("PlayfulWitty")) {
-                                            activeMood = "PlayfulWitty"
-                                            actionStatus = "Mood switched to Playful Witty 😉"
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF262C3A))
-                            ) {
-                                Text("Playful 😉", fontSize = 12.sp)
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text("Partner Quick Actions", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    actionStatus = "Requesting instant SD selfie..."
-                                    val (msg, url) = SanctuaryNetwork.requestSelfie("cozy lounge wear", "cozy bedroom")
-                                    actionStatus = msg
-                                    if (url != null) {
-                                        messages = messages + ChatMessageItem("assistant", msg, url)
                                     }
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
-                        ) {
-                            Text("📷 Request Instant Selfie", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MobileTab.AVATAR_3D -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text("💃 On-Device 3D Avatar Stage", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                            Text("100% On-Device GPU WebGL Engine (60 FPS)", fontSize = 12.sp, color = Color(0xFF10B981))
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Card(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                colors = CardDefaults.cardColors(containerColor = Color.Black)
+                            ) {
+                                AndroidView(
+                                    factory = { context ->
+                                        WebView(context).apply {
+                                            webViewClient = WebViewClient()
+                                            setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                                            settings.javaScriptEnabled = true
+                                            settings.domStorageEnabled = true
+                                            settings.allowFileAccess = true
+                                            settings.allowContentAccess = true
+                                            loadUrl("file:///android_asset/vrm_stage.html")
+                                        }
+                                    },
+                                    update = { webView ->
+                                        webView.loadUrl("file:///android_asset/vrm_stage.html")
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    MobileTab.PARTNER -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Card(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Text(partnerGreeting, fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color(0xFFEC4899))
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("Status: $partnerActivity", fontSize = 14.sp, color = Color.LightGray)
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text("Active Mood: $activeMood", fontSize = 12.sp, color = Color(0xFF10B981))
+                                }
+                            }
+
+                            Text("Switch Active Mood", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            if (SanctuaryNetwork.setPartnerMood("CozyCaring")) {
+                                                activeMood = "CozyCaring"
+                                                actionStatus = "Mood switched to Cozy Caring 🥐"
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF262C3A))
+                                ) {
+                                    Text("Cozy 🥐", fontSize = 12.sp)
+                                }
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            if (SanctuaryNetwork.setPartnerMood("PlayfulWitty")) {
+                                                activeMood = "PlayfulWitty"
+                                                actionStatus = "Mood switched to Playful Witty 😉"
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF262C3A))
+                                ) {
+                                    Text("Playful 😉", fontSize = 12.sp)
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text("Partner Quick Actions", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+                            Spacer(modifier = Modifier.height(8.dp))
                             Button(
                                 onClick = {
                                     coroutineScope.launch {
-                                        val reply = SanctuaryNetwork.sendGift("Flowers 💐")
-                                        actionStatus = reply
+                                        actionStatus = "Requesting instant SD selfie..."
+                                        val (msg, url) = SanctuaryNetwork.requestSelfie("cozy lounge wear", "cozy bedroom")
+                                        actionStatus = msg
+                                        if (url != null) {
+                                            messages = messages + ChatMessageItem("assistant", msg, url)
+                                            galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+                                        }
                                     }
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                            ) {
+                                Text("📷 Request Instant Selfie", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            val reply = SanctuaryNetwork.sendGift("Flowers 💐")
+                                            actionStatus = reply
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899))
+                                ) {
+                                    Text("Flowers 💐", fontSize = 12.sp)
+                                }
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            val reply = SanctuaryNetwork.sendGift("Chocolates 🍫")
+                                            actionStatus = reply
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899))
+                                ) {
+                                    Text("Chocolates 🍫", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    MobileTab.WARDROBE -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text("Partner Active Wardrobe", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                            Text("Type any custom outfit description below:", fontSize = 12.sp, color = Color.Gray)
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            OutlinedTextField(
+                                value = customOutfitText,
+                                onValueChange = { customOutfitText = it },
+                                placeholder = { Text("e.g. vintage leather jacket & jeans", color = Color.Gray) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = {
+                                    if (customOutfitText.isNotBlank()) {
+                                        coroutineScope.launch {
+                                            if (SanctuaryNetwork.setCustomOutfit(customOutfitText.trim())) {
+                                                actionStatus = "Active outfit set to: ${customOutfitText.trim()} 👗"
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                            ) {
+                                Text("Apply Outfit 👗", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    MobileTab.PROFILE -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text("Persona & Knowledge Vault", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            OutlinedTextField(value = profName, onValueChange = { profName = it }, label = { Text("Your Name") }, modifier = Modifier.fillMaxWidth())
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(value = profNickname, onValueChange = { profNickname = it }, label = { Text("Nickname") }, modifier = Modifier.fillMaxWidth())
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(value = profHobbies, onValueChange = { profHobbies = it }, label = { Text("Hobbies") }, modifier = Modifier.fillMaxWidth())
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(value = profFoods, onValueChange = { profFoods = it }, label = { Text("Favorite Foods") }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    MobileTab.FORTUNE -> {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Text("Daily Fortunes & Mini-Games", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Card(
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Text(fortuneText, fontSize = 14.sp, color = Color.White)
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        fortuneText = SanctuaryNetwork.fetchDailyFortune()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                            ) {
+                                Text("Get Today's Partner Fortune 🔮", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        fortuneText = SanctuaryNetwork.fetchTruthOrDare()
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899))
                             ) {
-                                Text("Flowers 💐", fontSize = 12.sp)
+                                Text("Play Truth or Dare 😏", color = Color.White, fontWeight = FontWeight.Bold)
                             }
-                            Button(
-                                onClick = {
-                                    coroutineScope.launch {
-                                        val reply = SanctuaryNetwork.sendGift("Chocolates 🍫")
-                                        actionStatus = reply
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isDrawerOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .clickable { isDrawerOpen = false }
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(280.dp)
+                        .clickable(enabled = false) {},
+                    color = Color(0xFF161B26)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text("🎭 Virtual Partners", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Divider(color = Color(0xFF262C3A))
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        cards.forEach { card ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (card.id == activeCard.id) Color(0xFF8B5CF6).copy(alpha = 0.3f) else Color(0xFF0B0D13),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                                    .clickable {
+                                        activeCard = card
+                                        isDrawerOpen = false
                                     }
-                                },
-                                modifier = Modifier.weight(1f),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899))
                             ) {
-                                Text("Chocolates 🍫", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-
-                MobileTab.WARDROBE -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Text("Partner Active Wardrobe", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
-                        Text("Type any custom outfit description below:", fontSize = 12.sp, color = Color.Gray)
-                        Spacer(modifier = Modifier.height(12.dp))
-
-                        OutlinedTextField(
-                            value = customOutfitText,
-                            onValueChange = { customOutfitText = it },
-                            placeholder = { Text("e.g. vintage leather jacket & jeans", color = Color.Gray) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Button(
-                            onClick = {
-                                if (customOutfitText.isNotBlank()) {
-                                    coroutineScope.launch {
-                                        if (SanctuaryNetwork.setCustomOutfit(customOutfitText.trim())) {
-                                            actionStatus = "Active outfit set to: ${customOutfitText.trim()} 👗"
-                                        }
-                                    }
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(card.name, fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
+                                    Text(card.tagline, fontSize = 12.sp, color = Color.Gray)
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
-                        ) {
-                            Text("Apply Outfit 👗", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                MobileTab.PROFILE -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Text("Persona & Knowledge Vault", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedTextField(value = profName, onValueChange = { profName = it }, label = { Text("Your Name") }, modifier = Modifier.fillMaxWidth())
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(value = profNickname, onValueChange = { profNickname = it }, label = { Text("Nickname") }, modifier = Modifier.fillMaxWidth())
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(value = profHobbies, onValueChange = { profHobbies = it }, label = { Text("Hobbies") }, modifier = Modifier.fillMaxWidth())
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(value = profFoods, onValueChange = { profFoods = it }, label = { Text("Favorite Foods") }, modifier = Modifier.fillMaxWidth())
-                    }
-                }
-
-                MobileTab.FORTUNE -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Text("Daily Fortunes & Mini-Games", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Card(
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFF161B26))
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text(fortuneText, fontSize = 14.sp, color = Color.White)
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    fortuneText = SanctuaryNetwork.fetchDailyFortune()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
-                        ) {
-                            Text("Get Today's Partner Fortune 🔮", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    fortuneText = SanctuaryNetwork.fetchTruthOrDare()
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899))
-                        ) {
-                            Text("Play Truth or Dare 😏", color = Color.White, fontWeight = FontWeight.Bold)
-                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Divider(color = Color(0xFF262C3A))
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text("👥 Multi-Companion Lounge", fontWeight = FontWeight.Bold, color = Color(0xFFEC4899), fontSize = 14.sp)
                     }
                 }
             }
