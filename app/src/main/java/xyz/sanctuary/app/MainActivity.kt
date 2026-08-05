@@ -517,14 +517,59 @@ fun SanctuaryMainScreen() {
 
                         Spacer(modifier = Modifier.height(12.dp))
 
+                        var isListening by remember { mutableStateOf(false) }
+                        val ttsHelper = remember { TextToSpeechHelper(context) }
+                        val sttHelper = remember {
+                            SpeechToTextHelper(
+                                context,
+                                onResult = { spokenText ->
+                                    isListening = false
+                                    if (spokenText.isNotBlank()) {
+                                        textInput = spokenText
+                                        val userText = spokenText.trim()
+                                        messages = messages + ChatMessageItem("user", userText)
+                                        textInput = ""
+                                        isSending = true
+                                        coroutineScope.launch {
+                                            val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
+                                            messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
+                                            ttsHelper.speak(reply)
+                                            isSending = false
+                                        }
+                                    }
+                                },
+                                onError = {
+                                    isListening = false
+                                    actionStatus = "Voice recognition standby"
+                                }
+                            )
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            IconButton(
+                                onClick = {
+                                    if (isListening) {
+                                        sttHelper.stopListening()
+                                        isListening = false
+                                    } else {
+                                        isListening = true
+                                        actionStatus = "Listening for voice input..."
+                                        sttHelper.startListening()
+                                    }
+                                }
+                            ) {
+                                Text(if (isListening) "🎙️🔴" else "🎙️", fontSize = 20.sp)
+                            }
+
+                            Spacer(modifier = Modifier.width(4.dp))
+
                             OutlinedTextField(
                                 value = textInput,
                                 onValueChange = { textInput = it },
-                                placeholder = { Text("Private message... (Enter to send)", color = Color.Gray) },
+                                placeholder = { Text(if (isListening) "Listening..." else "Private message... (Enter to send)", color = Color.Gray) },
                                 modifier = Modifier
                                     .weight(1f)
                                     .onPreviewKeyEvent { event ->
@@ -541,6 +586,7 @@ fun SanctuaryMainScreen() {
                                                 coroutineScope.launch {
                                                     val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
                                                     messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
+                                                    ttsHelper.speak(reply)
                                                     if (selfieUrl != null) {
                                                         galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
                                                     }
@@ -576,6 +622,7 @@ fun SanctuaryMainScreen() {
                                         coroutineScope.launch {
                                             val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
                                             messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
+                                            ttsHelper.speak(reply)
                                             if (selfieUrl != null) {
                                                 galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
                                             }
