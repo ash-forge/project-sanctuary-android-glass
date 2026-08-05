@@ -5,8 +5,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -54,6 +58,7 @@ fun SanctuaryAppTheme(content: @Composable () -> Unit) {
 }
 
 data class ChatMessageItem(val role: String, val content: String, val imageUrl: String? = null)
+data class GalleryItemMobile(val id: String, val imageUrl: String, val caption: String, val isFavorite: Boolean)
 
 object SanctuaryNetwork {
     private val client = OkHttpClient.Builder()
@@ -61,7 +66,7 @@ object SanctuaryNetwork {
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    var serverBaseUrl = "http://10.0.2.2:5200"
+    var serverBaseUrl = "http://100.95.198.162:5200"
 
     suspend fun autoDetectNetworkInfo(): String? = withContext(Dispatchers.IO) {
         try {
@@ -206,6 +211,18 @@ object SanctuaryNetwork {
             }
         } catch (e: Exception) { "Network error: ${e.localizedMessage}" }
     }
+
+    suspend fun fetchTruthOrDare(): String = withContext(Dispatchers.IO) {
+        try {
+            val request = Request.Builder().url("$serverBaseUrl/api/partner/minigames/truth-or-dare").get().build()
+            client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val json = JSONObject(resp.body?.string() ?: "")
+                    "😏 Truth Question: " + json.optString("prompt")
+                } else "Truth question unavailable"
+            }
+        } catch (e: Exception) { "Network error: ${e.localizedMessage}" }
+    }
 }
 
 enum class MobileTab { CHAT, AVATAR_3D, PARTNER, WARDROBE, PROFILE, FORTUNE }
@@ -232,7 +249,6 @@ fun SanctuaryMainScreen() {
         SanctuaryNetwork.serverBaseUrl = if (serverIp.startsWith("http://")) serverIp else "http://$serverIp"
         prefs.edit().putString("server_ip", serverIp).apply()
 
-        // Fetch persistent chat history from SQLite DB
         val history = SanctuaryNetwork.fetchChatHistory("mobile_session")
         if (history.isNotEmpty()) {
             messages = history
@@ -332,6 +348,12 @@ fun SanctuaryMainScreen() {
                     icon = { Text("👤") },
                     label = { Text("Profile", fontSize = 10.sp) }
                 )
+                NavigationBarItem(
+                    selected = selectedTab == MobileTab.FORTUNE,
+                    onClick = { selectedTab = MobileTab.FORTUNE },
+                    icon = { Text("🔮") },
+                    label = { Text("Fortune", fontSize = 10.sp) }
+                )
             }
         },
         containerColor = Color(0xFF0B0D13)
@@ -356,7 +378,7 @@ fun SanctuaryMainScreen() {
                                 serverIp = it
                                 SanctuaryNetwork.serverBaseUrl = "http://$it"
                             },
-                            placeholder = { Text("192.168.1.X:5200 or 100.X.X.X:5200") },
+                            placeholder = { Text("100.95.198.162:5200 or 192.168.1.X:5200") },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -608,7 +630,7 @@ fun SanctuaryMainScreen() {
 
                 MobileTab.FORTUNE -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Text("Daily Fortunes & Games", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                        Text("Daily Fortunes & Mini-Games", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
                         Spacer(modifier = Modifier.height(16.dp))
                         Card(
                             modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
@@ -629,6 +651,20 @@ fun SanctuaryMainScreen() {
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
                         ) {
                             Text("Get Today's Partner Fortune 🔮", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Button(
+                            onClick = {
+                                coroutineScope.launch {
+                                    fortuneText = SanctuaryNetwork.fetchTruthOrDare()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFEC4899))
+                        ) {
+                            Text("Play Truth or Dare 😏", color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
