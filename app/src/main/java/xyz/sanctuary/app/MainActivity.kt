@@ -400,8 +400,8 @@ fun SanctuaryMainScreen() {
 
                 MobileTab.AVATAR_3D -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        Text("💃 Interactive 3D Avatar Stage", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
-                        Text("Real-time WebGL 3D VRM rendering", fontSize = 12.sp, color = Color.Gray)
+                        Text("💃 On-Device 3D Avatar Stage", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                        Text("100% On-Device GPU WebGL Engine (60 FPS)", fontSize = 12.sp, color = Color(0xFF10B981))
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Card(
@@ -412,13 +412,16 @@ fun SanctuaryMainScreen() {
                                 factory = { context ->
                                     WebView(context).apply {
                                         webViewClient = WebViewClient()
+                                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                                         settings.javaScriptEnabled = true
                                         settings.domStorageEnabled = true
-                                        loadUrl("${SanctuaryNetwork.serverBaseUrl}/index.html#tab-avatar3d")
+                                        settings.allowFileAccess = true
+                                        settings.allowContentAccess = true
+                                        loadUrl("file:///android_asset/vrm_stage.html")
                                     }
                                 },
                                 update = { webView ->
-                                    webView.loadUrl("${SanctuaryNetwork.serverBaseUrl}/index.html#tab-avatar3d")
+                                    webView.loadUrl("file:///android_asset/vrm_stage.html")
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
