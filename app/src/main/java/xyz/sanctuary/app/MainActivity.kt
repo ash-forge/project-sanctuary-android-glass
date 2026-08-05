@@ -25,7 +25,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -874,11 +876,40 @@ fun SanctuaryMainScreen() {
 }
 
 @Composable
+fun buildFormattedActionText(text: String, isUser: Boolean): androidx.compose.ui.text.AnnotatedString {
+    val actionColor = if (isUser) Color(0xFFE9D5FF) else Color(0xFFF472B6)
+    val normalColor = Color.White
+
+    return androidx.compose.ui.text.buildAnnotatedString {
+        val parts = text.split("*")
+        for (i in parts.indices) {
+            val part = parts[i]
+            if (part.isEmpty()) continue
+            if (i % 2 == 1) {
+                withStyle(
+                    style = androidx.compose.ui.text.SpanStyle(
+                        fontStyle = FontStyle.Italic,
+                        color = actionColor
+                    )
+                ) {
+                    append("*$part*")
+                }
+            } else {
+                withStyle(style = androidx.compose.ui.text.SpanStyle(color = normalColor)) {
+                    append(part)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun ChatBubble(msg: ChatMessageItem) {
     val isUser = msg.role == "user"
     val config = androidx.compose.ui.platform.LocalConfiguration.current
     val maxBubbleWidth = if (config.screenWidthDp > 600) (config.screenWidthDp * 0.65f).dp else 320.dp
     val cleanContent = msg.content.replace("<pause>", "").trim()
+    val formattedText = buildFormattedActionText(cleanContent, isUser)
 
     Box(
         modifier = Modifier.fillMaxWidth(),
@@ -901,7 +932,7 @@ fun ChatBubble(msg: ChatMessageItem) {
                     color = if (isUser) Color.White.copy(alpha = 0.8f) else Color(0xFFEC4899)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = cleanContent, fontSize = 15.sp, color = Color.White, lineHeight = 20.sp)
+                Text(text = formattedText, fontSize = 15.sp, lineHeight = 20.sp)
                 if (!msg.imageUrl.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("[Selfie Received: ${msg.imageUrl}]", fontSize = 12.sp, color = Color(0xFF10B981))
