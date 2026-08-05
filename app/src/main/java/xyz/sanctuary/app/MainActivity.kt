@@ -676,6 +676,10 @@ fun SanctuaryMainScreen() {
 @Composable
 fun ChatBubble(msg: ChatMessageItem) {
     val isUser = msg.role == "user"
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val maxBubbleWidth = if (config.screenWidthDp > 600) (config.screenWidthDp * 0.65f).dp else 320.dp
+    val cleanContent = msg.content.replace("<pause>", "").trim()
+
     Box(
         modifier = Modifier.fillMaxWidth(),
         contentAlignment = if (isUser) Alignment.CenterEnd else Alignment.CenterStart
@@ -687,17 +691,17 @@ fun ChatBubble(msg: ChatMessageItem) {
                 bottomEnd = if (isUser) 4.dp else 16.dp
             ),
             color = if (isUser) Color(0xFF8B5CF6) else Color(0xFF161B26),
-            modifier = Modifier.widthIn(max = 280.dp)
+            modifier = Modifier.widthIn(max = maxBubbleWidth)
         ) {
-            Column(modifier = Modifier.padding(12.dp)) {
+            Column(modifier = Modifier.padding(14.dp)) {
                 Text(
                     text = if (isUser) "You" else "Riley Jensen",
-                    fontSize = 11.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isUser) Color.White.copy(alpha = 0.8f) else Color(0xFFEC4899)
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(text = msg.content, fontSize = 14.sp, color = Color.White)
+                Text(text = cleanContent, fontSize = 15.sp, color = Color.White, lineHeight = 20.sp)
                 if (!msg.imageUrl.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text("[Selfie Received: ${msg.imageUrl}]", fontSize = 12.sp, color = Color(0xFF10B981))
