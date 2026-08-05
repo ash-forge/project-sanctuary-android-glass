@@ -19,6 +19,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -495,8 +501,34 @@ fun SanctuaryMainScreen() {
                             OutlinedTextField(
                                 value = textInput,
                                 onValueChange = { textInput = it },
-                                placeholder = { Text("Private message...", color = Color.Gray) },
-                                modifier = Modifier.weight(1f),
+                                placeholder = { Text("Private message... (Enter to send)", color = Color.Gray) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .onPreviewKeyEvent { event ->
+                                        if (event.type == KeyEventType.KeyDown &&
+                                            event.key == Key.Enter &&
+                                            !event.isShiftPressed
+                                        ) {
+                                            if (textInput.isNotBlank() && !isSending) {
+                                                val userText = textInput.trim()
+                                                messages = messages + ChatMessageItem("user", userText)
+                                                textInput = ""
+                                                isSending = true
+
+                                                coroutineScope.launch {
+                                                    val (reply, selfieUrl) = SanctuaryNetwork.sendMessage(userText, activeCard.id)
+                                                    messages = messages + ChatMessageItem("assistant", reply, selfieUrl)
+                                                    if (selfieUrl != null) {
+                                                        galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+                                                    }
+                                                    isSending = false
+                                                }
+                                            }
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    },
                                 shape = RoundedCornerShape(24.dp),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = Color(0xFF8B5CF6),
