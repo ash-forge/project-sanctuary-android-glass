@@ -480,7 +480,16 @@ fun SanctuaryMainScreen() {
 
                 when (selectedTab) {
                     MobileTab.CHAT -> {
+                        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+
+                        LaunchedEffect(messages.size) {
+                            if (messages.isNotEmpty()) {
+                                listState.animateScrollToItem(messages.size - 1)
+                            }
+                        }
+
                         LazyColumn(
+                            state = listState,
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
