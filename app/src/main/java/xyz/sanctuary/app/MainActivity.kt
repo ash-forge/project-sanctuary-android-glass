@@ -53,14 +53,24 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+enum class SanctuaryTheme { MIDNIGHT, COZY_AMBER, CYBERPUNK, OCEAN_TEAL, CRIMSON_ROSE }
+
 @Composable
-fun SanctuaryAppTheme(content: @Composable () -> Unit) {
+fun SanctuaryAppTheme(themeMode: SanctuaryTheme = SanctuaryTheme.MIDNIGHT, content: @Composable () -> Unit) {
+    val (primaryColor, secondaryColor) = when (themeMode) {
+        SanctuaryTheme.MIDNIGHT -> Pair(Color(0xFF8B5CF6), Color(0xFFEC4899))
+        SanctuaryTheme.COZY_AMBER -> Pair(Color(0xFFF59E0B), Color(0xFFD97706))
+        SanctuaryTheme.CYBERPUNK -> Pair(Color(0xFF06B6D4), Color(0xFFF43F5E))
+        SanctuaryTheme.OCEAN_TEAL -> Pair(Color(0xFF14B8A6), Color(0xFF0284C7))
+        SanctuaryTheme.CRIMSON_ROSE -> Pair(Color(0xFFE11D48), Color(0xFFFB7185))
+    }
+
     MaterialTheme(
         colorScheme = darkColorScheme(
             background = Color(0xFF0B0D13),
             surface = Color(0xFF161B26),
-            primary = Color(0xFF8B5CF6),
-            secondary = Color(0xFFEC4899),
+            primary = primaryColor,
+            secondary = secondaryColor,
             onBackground = Color(0xFFF3F4F6)
         ),
         content = content
@@ -295,7 +305,9 @@ fun SanctuaryMainScreen() {
     val prefs = remember { context.getSharedPreferences("sanctuary_prefs", android.content.Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
     var isDrawerOpen by remember { mutableStateOf(false) }
+    var activeTheme by remember { mutableStateOf(SanctuaryTheme.MIDNIGHT) }
 
+    SanctuaryAppTheme(themeMode = activeTheme) {
     var selectedTab by remember { mutableStateOf(MobileTab.CHAT) }
     var serverIp by remember { mutableStateOf(prefs.getString("server_ip", "100.95.198.162:5200") ?: "100.95.198.162:5200") }
     var isConfiguringServer by remember { mutableStateOf(false) }
@@ -778,6 +790,33 @@ fun SanctuaryMainScreen() {
 
                     MobileTab.PROFILE -> {
                         Column(modifier = Modifier.fillMaxSize()) {
+                            Text("🎨 Custom App Theme", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
+                            Text("Choose your preferred visual aesthetic:", fontSize = 12.sp, color = Color.Gray)
+                            Spacer(modifier = Modifier.height(8.dp))
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { activeTheme = SanctuaryTheme.MIDNIGHT }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))) {
+                                    Text("Midnight 🌙", fontSize = 11.sp)
+                                }
+                                Button(onClick = { activeTheme = SanctuaryTheme.COZY_AMBER }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B))) {
+                                    Text("Cozy ☕", fontSize = 11.sp)
+                                }
+                                Button(onClick = { activeTheme = SanctuaryTheme.CYBERPUNK }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF06B6D4))) {
+                                    Text("Cyber 🏙️", fontSize = 11.sp)
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = { activeTheme = SanctuaryTheme.OCEAN_TEAL }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF14B8A6))) {
+                                    Text("Ocean 🌊", fontSize = 11.sp)
+                                }
+                                Button(onClick = { activeTheme = SanctuaryTheme.CRIMSON_ROSE }, modifier = Modifier.weight(1f), colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48))) {
+                                    Text("Rose 🌹", fontSize = 11.sp)
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(16.dp))
                             Text("Persona & Knowledge Vault", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 18.sp)
                             Spacer(modifier = Modifier.height(12.dp))
                             OutlinedTextField(value = profName, onValueChange = { profName = it }, label = { Text("Your Name") }, modifier = Modifier.fillMaxWidth())
@@ -882,6 +921,7 @@ fun SanctuaryMainScreen() {
             }
         }
     }
+}
 }
 
 @Composable
