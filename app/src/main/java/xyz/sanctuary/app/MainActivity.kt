@@ -377,7 +377,7 @@ fun SanctuaryMainScreen() {
             kotlinx.coroutines.delay(3000)
             if (!isSending) {
                 val updatedHistory = SanctuaryNetwork.fetchChatHistory(sessionKey)
-                if (updatedHistory.isNotEmpty() && updatedHistory.size > messages.size) {
+                if (updatedHistory.isNotEmpty() && updatedHistory.size != messages.size) {
                     messages = updatedHistory
                 }
             }
