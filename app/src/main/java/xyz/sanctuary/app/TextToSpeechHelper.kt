@@ -45,6 +45,18 @@ class TextToSpeechHelper(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
+    fun stop() {
+        try {
+            tts?.stop()
+        } catch (_: Exception) {}
+    }
+
+    fun isSpeaking(): Boolean {
+        return try {
+            tts?.isSpeaking == true
+        } catch (_: Exception) { false }
+    }
+
     fun shutdown() {
         try {
             tts?.stop()
