@@ -945,83 +945,46 @@ fun SanctuaryMainScreen() {
                             }
 
                             Column(modifier = Modifier.fillMaxSize()) {
-                                // 1. FLOATING FROSTED GLASS PERSONA HEADER (COMPACT)
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = Color(0xB3161B26),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x33EC4899)),
+                                // 1. ULTRA-SLIM SCENE & MOOD SELECTOR BAR (MINIMALIST)
+                                LazyRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(bottom = 6.dp)
+                                        .padding(bottom = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                    item {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color(0x33EC4899),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x66EC4899))
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(38.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            Brush.linearGradient(
-                                                                listOf(Color(0xFF8B5CF6), Color(0xFFEC4899))
-                                                            )
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(activeCard.name.take(1), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                                                }
-                                                Spacer(modifier = Modifier.width(10.dp))
-                                                Column {
-                                                    Text(activeCard.name, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
-                                                    Text("💖 Devoted Partner • $activeMood", fontSize = 10.sp, color = Color(0xFFF472B6))
-                                                }
-                                            }
-
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = Color(0x33EC4899)
-                                                ) {
-                                                    Text("💖 100% Intimacy", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF472B6), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                                }
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = Color(0x338B5CF6),
-                                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x4D8B5CF6))
-                                                ) {
-                                                    Text("🔒 PRIVATE", fontSize = 9.sp, fontWeight = FontWeight.Black, color = Color(0xFFC084FC), modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                                }
-                                            }
+                                            Text(
+                                                "💖 $activeMood",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFF472B6),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
                                         }
+                                    }
 
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        LazyRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                    val scenes = listOf("🏠 Bedroom", "⛩️ Shrine", "🏙️ Cyber City", "🏰 Manor", "🌊 Springs")
+                                    items(scenes) { sc ->
+                                        val isSelected = activeSceneStage == sc
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (isSelected) Color(0x66EC4899) else Color(0x22FFFFFF),
+                                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) Color(0xFFEC4899) else Color(0x1AFFFFFF)),
+                                            modifier = Modifier.clickable { activeSceneStage = sc }
                                         ) {
-                                            val scenes = listOf("🏠 Bedroom", "⛩️ Shrine", "🏙️ Cyber City", "🏰 Manor", "🌊 Springs")
-                                            items(scenes) { sc ->
-                                                val isSelected = activeSceneStage == sc
-                                                Surface(
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    color = if (isSelected) Color(0x66EC4899) else Color(0x22FFFFFF),
-                                                    border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) Color(0xFFEC4899) else Color(0x1AFFFFFF)),
-                                                    modifier = Modifier.clickable { activeSceneStage = sc }
-                                                ) {
-                                                    Text(
-                                                        sc,
-                                                        fontSize = 10.sp,
-                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                                        color = if (isSelected) Color.White else Color(0xFF94A3B8),
-                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                                    )
-                                                }
-                                            }
+                                            Text(
+                                                sc,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (isSelected) Color.White else Color(0xFF94A3B8),
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1032,7 +995,7 @@ fun SanctuaryMainScreen() {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     items(messages) { msg ->
                                         ChatBubble(
