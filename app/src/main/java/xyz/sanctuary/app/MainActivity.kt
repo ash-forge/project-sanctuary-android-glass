@@ -270,11 +270,16 @@ object SanctuaryNetwork {
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    var serverBaseUrl: String = "http://100.95.198.162:5200"
+    var serverBaseUrl: String = "http://10.0.2.2:5200"
 
-    suspend fun autoDetectNetworkInfo(): String? = withContext(Dispatchers.IO) {
-        val candidates = listOf("http://100.95.198.162:5200", "http://127.0.0.1:5200", "http://10.0.2.2:5200")
-        for (cand in candidates) {
+    suspend fun autoDetectNetworkInfo(savedUrl: String? = null): String? = withContext(Dispatchers.IO) {
+        val candidates = mutableListOf<String>()
+        if (!savedUrl.isNullOrBlank()) {
+            val formatted = if (savedUrl.startsWith("http://") || savedUrl.startsWith("https://")) savedUrl else "http://$savedUrl"
+            candidates.add(formatted)
+        }
+        candidates.addAll(listOf("http://10.0.2.2:5200", "http://127.0.0.1:5200", "http://192.168.1.100:5200"))
+        for (cand in candidates.distinct()) {
             try {
                 val req = Request.Builder().url("$cand/api/health").build()
                 client.newCall(req).execute().use { if (it.isSuccessful) return@withContext cand }
@@ -527,7 +532,7 @@ fun SanctuaryMainScreen() {
 
     SanctuaryAppTheme(themeMode = activeTheme) {
         var selectedTab by remember { mutableStateOf(MobileTab.DISCOVERY) }
-        var serverIp by remember { mutableStateOf(prefs.getString("server_ip", "100.95.198.162:5200") ?: "100.95.198.162:5200") }
+        var serverIp by remember { mutableStateOf(prefs.getString("server_ip", "10.0.2.2:5200") ?: "10.0.2.2:5200") }
         var isConfiguringServer by remember { mutableStateOf(false) }
         var isGiftSheetOpen by remember { mutableStateOf(false) }
 
@@ -776,9 +781,11 @@ fun SanctuaryMainScreen() {
                                     value = serverIp,
                                     onValueChange = {
                                         serverIp = it
-                                        SanctuaryNetwork.serverBaseUrl = "http://$it"
+                                        val formatted = if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+                                        SanctuaryNetwork.serverBaseUrl = formatted
+                                        prefs.edit().putString("server_ip", it).apply()
                                     },
-                                    placeholder = { Text("100.95.198.162:5200 or 192.168.1.X:5200") },
+                                    placeholder = { Text("e.g. 192.168.1.150:5200 or 100.x.y.z:5200") },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
