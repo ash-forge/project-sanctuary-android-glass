@@ -1,15 +1,18 @@
-# Project Sanctuary Glass — Android Client (v2.0)
+# Project Sanctuary Glass — Android Client (v2.1.0)
 
-Native Jetpack Compose Android client for [Sanctuary Server](https://github.com/ash-forge/sanctuary-server) — **100% local, sovereign, zero-telemetry AI companion platform backed by native 64-bit HMB (`HAVENMEM`)**.
+Native Jetpack Compose Android client for [Sanctuary Server](https://github.com/ash-forge/sanctuary-server) — **100% local, unrestricted, zero-telemetry sovereign fantasy & companion platform backed by native 64-bit HMB (`HAVENMEM`)**.
 
-## Highlights in v2.0.0
-- **Real-Time SSE Token Streaming**: Live word-by-word responses over `/api/chat/stream` (with automatic fallback to `/api/chat/send`), plus inline **Voice**, **Regenerate**, **Edit**, **Delete**, and **Reset Chat** controls.
-- **PBKDF2-SHA256 Privacy Vault Gate**: Automatically handles `HTTP 423 Locked`, locks on demand from the top bar, and unlocks via a dedicated PIN overlay.
-- **64-Bit HMB Cognitive Memory & Semantic Search**: Inspect, commit, delete, and semantically search 128-dim vector memory anchors right from your phone (`/api/memories/{cardId}` & `/api/hmb/search`).
-- **Companion Lounge & Instant Generator**: Search and filter companions by archetype, launch private chat or sovereign voice calls, or manifest brand-new companions on the fly (`/api/cards/generate-fantasy`).
-- **Offline Neural Voice & Sovereign Calls**: Plays Sanctuary's local Vocal Forge / Kokoro / offline TTS audio (`/api/voice/tts`) with seamless device TTS fallback.
-- **Bond, Wardrobe & Sovereign Profile**: All 4 moods (`CozyCaring`, `PlayfulWitty`, `PassionateIntimate`, `LoyalProtective`), preset & custom outfits, voice picker, and personal profile synced to 64-bit HMB.
-- **Android 15/16 Edge-to-Edge Ready**: Safe status bar / display cutout & IME keyboard insets (`compileSdk = 36`, `targetSdk = 36`).
+## Highlights in v2.1.0
+- **Full RP Craft Controls in Chat**:
+  - **Non-Destructive Swipes (`‹ 1/N ›`)**: Regenerate replies and cycle seamlessly across every alternate take stored in `.hmb`.
+  - **Story Threads & Exact-Message Forking (`📖` / `🌿`)**: Manage multiple story branches per companion or branch a new alternate timeline from any message.
+  - **Director Whisper (`🎬 OOC`)**: Inject out-of-character scene pacing, mood, or plot cues at depth without breaking immersion.
+  - **5 Writing Style Presets + `▶ Continue`**: Cycle between `VividNovel`, `ActionRpg`, `SlowBurnProse`, `SnappyChat`, and `Unchained`, or tap `▶ Continue` to keep narration flowing.
+- **Non-Blocking Async Scene Rendering (`haven-diff-server`)**: Chat streams back immediately while `haven-diff-server` renders LoRA-locked scene art in the background, hot-swapping finished visuals cleanly into Chat and Moments.
+- **Roleplay Mode, Live Scene & HMB Chapter Chronicles**: Configure all 5 RP modes (`FantasyRpg`, `SlowBurn`, `DevotedPartner`, `SliceOfLife`, `CardPure`), live scene location, depth-injected Author's Note, and distill chapters into permanent 64-bit `.hmb` memory anchors right from the Partner tab.
+- **Dynamic Sovereign Voice Roster**: Auto-discovers custom forged **Vocal Forge** (`:18940`) and **Haven Voice** voices via `/api/voice/voices` with zero cloud calls.
+- **1-Click Fantasy Character Forge**: Choose an RP mode in the Lounge and manifest a complete companion (card, greetings, lorebooks, voice, and portrait) from a single prompt.
+- **PBKDF2-SHA256 Privacy Vault Gate & Android 15/16 Edge-to-Edge**: Handles `HTTP 423 Locked`, locks/unlocks on demand, and respects display cutouts & IME insets (`compileSdk = 36`, `targetSdk = 36`).
 
 ## Connecting to Your Sanctuary Server
 1. Start `sanctuary-server` on your home machine (default port `5200`).
