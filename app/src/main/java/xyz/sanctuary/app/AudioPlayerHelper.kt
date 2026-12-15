@@ -16,13 +16,15 @@ class AudioPlayerHelper(private val context: Context, private val fallbackTts: T
     private var mediaPlayer: MediaPlayer? = null
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
     fun isPlaying(): Boolean {
         return try {
             mediaPlayer?.isPlaying == true || fallbackTts.isSpeaking()
-        } catch (_: Exception) { false }
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun stop() {
@@ -31,28 +33,50 @@ class AudioPlayerHelper(private val context: Context, private val fallbackTts: T
             mediaPlayer?.reset()
             mediaPlayer?.release()
             mediaPlayer = null
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
         fallbackTts.stop()
     }
 
-    suspend fun playNeuralVoice(text: String, cardId: String = "default_card", onStarted: () -> Unit = {}, onCompleted: () -> Unit = {}) = withContext(Dispatchers.IO) {
+    suspend fun playNeuralVoice(
+        text: String,
+        cardId: String = "default_card",
+        voiceModel: String? = null,
+        onStarted: () -> Unit = {},
+        onCompleted: () -> Unit = {}
+    ) = withContext(Dispatchers.IO) {
         stop()
+        val clean = text
+            .replace(Regex("\\*[^*]*\\*"), "")
+            .replace(Regex("\\([^)]*\\)"), "")
+            .replace("<pause>", "")
+            .trim()
+        if (clean.isBlank()) return@withContext
 
         try {
             val json = JSONObject().apply {
-                put("text", text)
+                put("text", clean)
                 put("cardId", cardId)
+                if (!voiceModel.isNullOrBlank()) put("voice", voiceModel)
             }
             val body = json.toString().toRequestBody("application/json".toMediaType())
             val baseUrl = SanctuaryNetwork.serverBaseUrl.trimEnd('/')
             val request = Request.Builder().url("$baseUrl/api/voice/tts").post(body).build()
 
             client.newCall(request).execute().use { resp ->
+                if (resp.code == 423) {
+                    SanctuaryNetwork.notifyVaultLocked()
+                    return@withContext
+                }
                 if (resp.isSuccessful) {
                     val respJson = JSONObject(resp.body?.string() ?: "")
                     val rawAudioUrl = respJson.optString("audioUrl", "")
                     if (rawAudioUrl.isNotBlank()) {
-                        val fullAudioUrl = if (rawAudioUrl.startsWith("http")) rawAudioUrl else "$baseUrl/$rawAudioUrl".replace("//", "/").replace("http:/", "http://")
+                        val fullAudioUrl = if (rawAudioUrl.startsWith("http://") || rawAudioUrl.startsWith("https://")) {
+                            rawAudioUrl
+                        } else {
+                            "$baseUrl/${rawAudioUrl.trimStart('/')}"
+                        }
 
                         withContext(Dispatchers.Main) {
                             try {
@@ -75,23 +99,24 @@ class AudioPlayerHelper(private val context: Context, private val fallbackTts: T
                                     }
                                     setOnErrorListener { _, _, _ ->
                                         stop()
-                                        fallbackTts.speak(text)
+                                        fallbackTts.speak(clean)
                                         true
                                     }
                                 }
                             } catch (_: Exception) {
-                                fallbackTts.speak(text)
+                                fallbackTts.speak(clean)
                             }
                         }
                         return@withContext
                     }
                 }
             }
-        } catch (e: Exception) {
-            // Fallback to local TTS if server request failed
-            withContext(Dispatchers.Main) {
-                fallbackTts.speak(text)
-            }
+        } catch (_: Exception) {
+            // Fall through to local Android offline TTS
+        }
+
+        withContext(Dispatchers.Main) {
+            fallbackTts.speak(clean)
         }
     }
 
