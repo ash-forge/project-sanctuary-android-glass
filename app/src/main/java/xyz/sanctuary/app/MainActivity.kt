@@ -263,17 +263,57 @@ fun SanctuaryMainScreen() {
         if (!vaultLocked) refreshCardData(activeCard)
     }
 
-    // Cross-device sync polling (paused during active streaming or vault lock)
+    // Refresh relevant server state immediately whenever switching tabs
+    LaunchedEffect(selectedTab, activeCard.id, vaultLocked) {
+        if (vaultLocked) return@LaunchedEffect
+        when (selectedTab) {
+            MobileTab.CHAT -> {
+                if (!isSending) {
+                    val synced = SanctuaryNetwork.fetchChatHistory("session_${activeCard.id}")
+                    if (synced.isNotEmpty() && synced != messages) messages = synced
+                }
+            }
+            MobileTab.MOMENTS -> {
+                galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+                diaryEntries = SanctuaryNetwork.fetchDiaryEntries(activeCard.id)
+            }
+            MobileTab.DISCOVERY -> {
+                val loaded = SanctuaryNetwork.fetchCards()
+                if (loaded.isNotEmpty()) cards = loaded
+            }
+            MobileTab.PARTNER -> {
+                SanctuaryNetwork.fetchPartnerStatus(activeCard.id)?.let { partnerStatus = it }
+                hmbMemories = SanctuaryNetwork.fetchMemories(activeCard.id)
+                serverHealth = SanctuaryNetwork.fetchHealth()
+            }
+            MobileTab.CALL -> Unit
+        }
+    }
+
+    // Continuous cross-device sync (Chat + Moments + Partner, paused during active streaming or vault lock)
     LaunchedEffect(activeCard.id, selectedTab, isSending, vaultLocked) {
-        if (selectedTab == MobileTab.CHAT && !isSending && !vaultLocked) {
-            while (true) {
-                delay(4000)
-                if (!isSending && !vaultLocked) {
+        if (vaultLocked) return@LaunchedEffect
+        while (true) {
+            delay(3500)
+            if (isSending || vaultLocked) continue
+            when (selectedTab) {
+                MobileTab.CHAT -> {
                     val updated = SanctuaryNetwork.fetchChatHistory("session_${activeCard.id}")
-                    if (updated.isNotEmpty() && updated.size != messages.size) {
+                    if (updated.isNotEmpty() && updated != messages) {
                         messages = updated
+                        galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
                     }
                 }
+                MobileTab.MOMENTS -> {
+                    val freshGallery = SanctuaryNetwork.fetchGallery(activeCard.id)
+                    if (freshGallery != galleryItems) galleryItems = freshGallery
+                    val freshDiaries = SanctuaryNetwork.fetchDiaryEntries(activeCard.id)
+                    if (freshDiaries != diaryEntries) diaryEntries = freshDiaries
+                }
+                MobileTab.PARTNER -> {
+                    serverHealth = SanctuaryNetwork.fetchHealth()
+                }
+                else -> Unit
             }
         }
     }
@@ -331,6 +371,14 @@ fun SanctuaryMainScreen() {
                             }
                         },
                         actions = {
+                            IconButton(onClick = {
+                                coroutineScope.launch {
+                                    refreshAllServerData()
+                                    showBanner("🔄 Synced with Sanctuary HMB64")
+                                }
+                            }) {
+                                Text("🔄", fontSize = 16.sp)
+                            }
                             IconButton(onClick = {
                                 coroutineScope.launch {
                                     if (serverHealth.vaultHasPin) {
@@ -662,9 +710,8 @@ fun SanctuaryMainScreen() {
                                                     coroutineScope.launch {
                                                         val (msg, url) = SanctuaryNetwork.requestSelfie("", activeSceneStage, activeCard.id)
                                                         if (url != null) {
-                                                            messages = messages + ChatMessageItem(role = "assistant", content = msg, imageUrl = url)
-                                                            galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
-                                                            showBanner("✨ Selfie saved to Moments!")
+                                                            refreshCardData(activeCard)
+                                                            showBanner("✨ Selfie saved to Chat & Moments!")
                                                         } else {
                                                             showBanner(msg)
                                                         }
@@ -1529,9 +1576,9 @@ fun SanctuaryMainScreen() {
                                     onClick = {
                                         isGiftSheetOpen = false
                                         coroutineScope.launch {
-                                            val reply = SanctuaryNetwork.sendGift(gift, activeCard.id)
-                                            messages = messages + ChatMessageItem(role = "user", content = "*Gives ${activeCard.name} $gift*")
-                                            messages = messages + ChatMessageItem(role = "assistant", content = reply)
+                                            SanctuaryNetwork.sendGift(gift, activeCard.id)
+                                            refreshCardData(activeCard)
+                                            showBanner("🎁 Sent $gift to ${activeCard.name}!")
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
