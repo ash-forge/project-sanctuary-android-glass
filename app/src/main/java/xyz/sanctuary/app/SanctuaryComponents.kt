@@ -151,6 +151,8 @@ fun ChatBubble(
     onImageClick: (String, String) -> Unit = { _, _ -> },
     onPlayVoice: (String) -> Unit = {},
     onRegenerate: () -> Unit = {},
+    onSwipe: (Int, Int) -> Unit = { _, _ -> },
+    onFork: (ChatMessageItem) -> Unit = {},
     onEdit: (ChatMessageItem) -> Unit = {},
     onDelete: (ChatMessageItem) -> Unit = {}
 ) {
@@ -206,12 +208,54 @@ fun ChatBubble(
                             Text("streaming…", fontSize = 10.sp, color = Color(0xFF94A3B8))
                         } else {
                             if (!isUser) {
+                                if (msg.id != null && msg.swipes.size > 1) {
+                                    Surface(
+                                        shape = RoundedCornerShape(9.dp),
+                                        color = Color(0x388B5CF6),
+                                        border = BorderStroke(1.dp, Color(0x66C084FC))
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                "‹",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Black,
+                                                color = if (msg.activeSwipeIndex > 0) Color.White else Color(0x55FFFFFF),
+                                                modifier = Modifier
+                                                    .clickable(enabled = msg.activeSwipeIndex > 0) {
+                                                        onSwipe(msg.id, msg.activeSwipeIndex - 1)
+                                                    }
+                                                    .padding(horizontal = 4.dp)
+                                            )
+                                            Text(
+                                                "${msg.activeSwipeIndex + 1}/${msg.swipes.size}",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFDDD6FE)
+                                            )
+                                            Text(
+                                                "›",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Black,
+                                                color = if (msg.activeSwipeIndex < msg.swipes.lastIndex) Color.White else Color(0x55FFFFFF),
+                                                modifier = Modifier
+                                                    .clickable(enabled = msg.activeSwipeIndex < msg.swipes.lastIndex) {
+                                                        onSwipe(msg.id, msg.activeSwipeIndex + 1)
+                                                    }
+                                                    .padding(horizontal = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 MiniBubblePill("🔊", Color(0x40EC4899), Color(0x66EC4899)) { onPlayVoice(cleanContent) }
                                 if (isLastAssistant) {
                                     MiniBubblePill("↻", Color(0x28FFFFFF), Color(0x33FFFFFF)) { onRegenerate() }
                                 }
                             }
                             if (msg.id != null) {
+                                MiniBubblePill("🌿", Color(0x2610B981), Color(0x5510B981)) { onFork(msg) }
                                 MiniBubblePill("✏️", Color(0x22FFFFFF), Color(0x2EFFFFFF)) { onEdit(msg) }
                                 MiniBubblePill("🗑", Color(0x28EF4444), Color(0x55EF4444)) { onDelete(msg) }
                             }
@@ -272,6 +316,138 @@ fun ChatBubble(
                                         color = Color.White,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                                     )
+                                }
+                            }
+                        }
+                    }
+                } else if (!msg.renderJobId.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = Color(0x338B5CF6),
+                        border = BorderStroke(1.dp, Color(0x77C084FC)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = Color(0xFFEC4899),
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                "🎨 Rendering scene asynchronously on haven-diff-server…",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFFE9D5FF),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ThreadPickerDialog(
+    companionName: String,
+    threads: List<ChatThreadMobile>,
+    activeThreadId: String,
+    onSelect: (String) -> Unit,
+    onCreateNew: (String) -> Unit,
+    onDeleteBranch: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var newTitle by remember { mutableStateOf("") }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = Color(0xFA131825),
+            border = BorderStroke(1.dp, Color(0x558B5CF6)),
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 420.dp)
+        ) {
+            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("📖 Story Threads · $companionName", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Text("✕", fontSize = 16.sp, color = Color(0xFF94A3B8), modifier = Modifier.clickable(onClick = onDismiss).padding(6.dp))
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = newTitle,
+                        onValueChange = { newTitle = it },
+                        placeholder = { Text("New thread title (optional)…", fontSize = 12.sp, color = Color(0xFF64748B)) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color(0xFF8B5CF6),
+                            unfocusedBorderColor = Color(0x28FFFFFF),
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        ),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            onCreateNew(newTitle.trim())
+                            newTitle = ""
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6)),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                    ) { Text("+ New", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(threads, key = { it.id }) { t ->
+                        val isActive = t.id == activeThreadId
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isActive) Color(0x448B5CF6) else Color(0x441E293B),
+                            border = BorderStroke(1.dp, if (isActive) Color(0xFFEC4899) else Color(0x22FFFFFF)),
+                            modifier = Modifier.fillMaxWidth().clickable { onSelect(t.id) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(11.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "${if (t.isMain) "📖" else "🌿"} ${t.title} (${t.messageCount})",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (t.lastPreview.isNotBlank()) {
+                                        Text(
+                                            t.lastPreview,
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF94A3B8),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (!t.isMain) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    MiniBubblePill("🗑", Color(0x33EF4444), Color(0x66EF4444)) {
+                                        onDeleteBranch(t.id)
+                                    }
                                 }
                             }
                         }

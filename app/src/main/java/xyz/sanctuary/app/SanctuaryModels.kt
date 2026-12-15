@@ -11,7 +11,53 @@ data class ChatMessageItem(
     val id: Int? = null,
     val role: String,
     val content: String,
-    val imageUrl: String? = null
+    val imageUrl: String? = null,
+    val swipes: List<String> = emptyList(),
+    val activeSwipeIndex: Int = 0,
+    val renderJobId: String? = null
+)
+
+data class ChatThreadMobile(
+    val id: String,
+    val title: String,
+    val isMain: Boolean = false,
+    val messageCount: Int = 0,
+    val lastPreview: String = ""
+)
+
+data class RoleplayStateMobile(
+    val mode: String = "FantasyRpg",
+    val writingStyle: String = "VividNovel",
+    val authorsNote: String = "",
+    val authorsNoteDepth: Int = 2,
+    val location: String = "",
+    val activity: String = "",
+    val affectMood: String = "Attentive",
+    val chapterCount: Int = 0,
+    val rollingSummary: String = ""
+)
+
+data class SovereignVoiceMobile(
+    val id: String,
+    val name: String,
+    val engine: String = "studio-default"
+)
+
+data class StreamTurnResult(
+    val messageId: Int?,
+    val reply: String,
+    val selfieUrl: String?,
+    val renderJobId: String? = null,
+    val swipes: List<String> = emptyList(),
+    val activeSwipeIndex: Int = 0
+)
+
+data class AsyncRenderStatusMobile(
+    val jobId: String,
+    val status: String,
+    val messageId: Int?,
+    val imageUrl: String?,
+    val error: String? = null
 )
 
 data class GalleryItemMobile(
@@ -71,6 +117,8 @@ data class ServerHealthMobile(
     val llmHealthy: Boolean = false,
     val llmEngine: String = "Standby",
     val llmModel: String = "",
+    val llmHardwareBackend: String = "",
+    val llmSupportsHotSwap: Boolean = false,
     val diffusionAvailable: Boolean = false,
     val diffusionEngine: String = "Standby",
     val voiceEngine: String = "offline",
@@ -92,7 +140,9 @@ data class CharacterCardMobile(
     val scenario: String = "",
     val visualAnchor: String = "",
     val avatarPath: String = "",
-    val voiceModel: String = "af_heart"
+    val voiceModel: String = "af_heart",
+    val loraModel: String? = null,
+    val loraWeight: Float = 0.8f
 ) {
     fun initials(): String {
         val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }

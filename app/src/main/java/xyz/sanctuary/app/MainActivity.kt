@@ -111,7 +111,16 @@ fun SanctuaryMainScreen() {
     var discoveryFilter by remember { mutableStateOf("🔥 All") }
     var discoverySearch by remember { mutableStateOf("") }
     var fantasyConceptInput by remember { mutableStateOf("") }
+    var forgeRpMode by remember { mutableStateOf("FantasyRpg") }
     var isGeneratingFantasy by remember { mutableStateOf(false) }
+
+    var activeConversationId by remember { mutableStateOf("session_${cards.first().id}") }
+    var cardThreads by remember { mutableStateOf(emptyList<ChatThreadMobile>()) }
+    var showThreadPicker by remember { mutableStateOf(false) }
+    var rpState by remember { mutableStateOf(RoleplayStateMobile()) }
+    var availableVoices by remember { mutableStateOf(emptyList<SovereignVoiceMobile>()) }
+    var showDirectorBar by remember { mutableStateOf(false) }
+    var directorNoteInput by remember { mutableStateOf("") }
 
     var messages by remember { mutableStateOf(emptyList<ChatMessageItem>()) }
     var streamingReply by remember { mutableStateOf<String?>(null) }
@@ -164,8 +173,10 @@ fun SanctuaryMainScreen() {
         }
     }
 
-    suspend fun refreshCardData(card: CharacterCardMobile) {
-        val history = SanctuaryNetwork.fetchChatHistory("session_${card.id}")
+    suspend fun refreshCardData(card: CharacterCardMobile, preserveConvId: String? = null) {
+        val convId = preserveConvId?.takeIf { it.isNotBlank() } ?: "session_${card.id}"
+        activeConversationId = convId
+        val history = SanctuaryNetwork.fetchChatHistory(convId)
         messages = if (history.isNotEmpty()) {
             history
         } else if (card.firstMsg.isNotBlank()) {
@@ -173,6 +184,10 @@ fun SanctuaryMainScreen() {
         } else {
             listOf(ChatMessageItem(role = "assistant", content = "Hey! I'm right here with you. ❤️"))
         }
+        cardThreads = SanctuaryNetwork.fetchThreads(card.id)
+        SanctuaryNetwork.fetchRoleplayState(card.id)?.let { rpState = it }
+        val voices = SanctuaryNetwork.fetchVoices()
+        if (voices.isNotEmpty()) availableVoices = voices
         galleryItems = SanctuaryNetwork.fetchGallery(card.id)
         diaryEntries = SanctuaryNetwork.fetchDiaryEntries(card.id)
         SanctuaryNetwork.fetchPartnerStatus(card.id)?.let { partnerStatus = it }
@@ -198,32 +213,80 @@ fun SanctuaryMainScreen() {
         refreshCardData(activeCard)
     }
 
+    fun watchAsyncSceneRender(jobId: String, targetMsgId: Int?, targetCardId: String, targetConvId: String) {
+        coroutineScope.launch {
+            repeat(80) {
+                delay(850)
+                val job = SanctuaryNetwork.pollRenderJob(jobId) ?: return@repeat
+                if (job.status == "completed" && !job.imageUrl.isNullOrBlank()) {
+                    messages = messages.map { m ->
+                        if ((targetMsgId != null && m.id == targetMsgId) || m.renderJobId == jobId) {
+                            m.copy(imageUrl = job.imageUrl, renderJobId = null)
+                        } else m
+                    }
+                    galleryItems = SanctuaryNetwork.fetchGallery(targetCardId)
+                    showBanner("🎨 Scene rendered & synced to Moments!")
+                    return@launch
+                } else if (job.status == "failed") {
+                    messages = messages.map { m ->
+                        if (m.renderJobId == jobId) m.copy(renderJobId = null) else m
+                    }
+                    return@launch
+                }
+            }
+            val refreshed = SanctuaryNetwork.fetchChatHistory(targetConvId)
+            if (refreshed.isNotEmpty() && activeConversationId == targetConvId) messages = refreshed
+        }
+    }
+
     fun sendChatMessage(rawText: String, autoSpeakReply: Boolean = false) {
         val userText = rawText.trim()
         if (userText.isEmpty() || isSending) return
+        val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+        val oocNote = directorNoteInput.trim().takeIf { it.isNotEmpty() }
+        if (oocNote != null) directorNoteInput = ""
+
         messages = messages + ChatMessageItem(role = "user", content = userText)
         textInput = ""
         isSending = true
         streamingReply = ""
 
         coroutineScope.launch {
-            val (msgId, finalReply, selfieUrl) = SanctuaryNetwork.streamMessage(
+            val res = SanctuaryNetwork.streamMessage(
                 message = userText,
                 cardId = activeCard.id,
+                conversationId = convId,
+                directorNote = oocNote,
+                writingStyle = rpState.writingStyle,
                 onToken = { partial -> streamingReply = partial }
             )
             streamingReply = null
-            messages = messages + ChatMessageItem(id = msgId, role = "assistant", content = finalReply, imageUrl = selfieUrl)
+            messages = messages + ChatMessageItem(
+                id = res.messageId,
+                role = "assistant",
+                content = res.reply,
+                imageUrl = res.selfieUrl,
+                swipes = res.swipes,
+                activeSwipeIndex = res.activeSwipeIndex,
+                renderJobId = res.renderJobId
+            )
             isSending = false
-            if (selfieUrl != null) {
+            if (!res.renderJobId.isNullOrBlank()) {
+                watchAsyncSceneRender(res.renderJobId, res.messageId, activeCard.id, convId)
+            } else if (res.selfieUrl != null) {
                 galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
             }
             if (autoSpeakReply && !isCallMuted) {
-                audioHelper.playNeuralVoice(finalReply, activeCard.id, activeCard.voiceModel)
+                audioHelper.playNeuralVoice(res.reply, activeCard.id, activeCard.voiceModel)
             }
-            // Refresh message IDs cleanly from server
-            val synced = SanctuaryNetwork.fetchChatHistory("session_${activeCard.id}")
-            if (synced.isNotEmpty()) messages = synced
+            val synced = SanctuaryNetwork.fetchChatHistory(convId)
+            if (synced.isNotEmpty()) {
+                messages = if (!res.renderJobId.isNullOrBlank()) {
+                    synced.map { m -> if (m.id == res.messageId && m.imageUrl == null) m.copy(renderJobId = res.renderJobId) else m }
+                } else synced
+            }
+            SanctuaryNetwork.fetchRoleplayState(activeCard.id)?.let { rpState = it }
+            cardThreads = SanctuaryNetwork.fetchThreads(activeCard.id)
         }
     }
 
@@ -269,7 +332,7 @@ fun SanctuaryMainScreen() {
         when (selectedTab) {
             MobileTab.CHAT -> {
                 if (!isSending) {
-                    val synced = SanctuaryNetwork.fetchChatHistory("session_${activeCard.id}")
+                    val synced = SanctuaryNetwork.fetchChatHistory(activeConversationId.ifBlank { "session_${activeCard.id}" })
                     if (synced.isNotEmpty() && synced != messages) messages = synced
                 }
             }
@@ -283,6 +346,7 @@ fun SanctuaryMainScreen() {
             }
             MobileTab.PARTNER -> {
                 SanctuaryNetwork.fetchPartnerStatus(activeCard.id)?.let { partnerStatus = it }
+                SanctuaryNetwork.fetchRoleplayState(activeCard.id)?.let { rpState = it }
                 hmbMemories = SanctuaryNetwork.fetchMemories(activeCard.id)
                 serverHealth = SanctuaryNetwork.fetchHealth()
             }
@@ -291,15 +355,17 @@ fun SanctuaryMainScreen() {
     }
 
     // Continuous cross-device sync (Chat + Moments + Partner, paused during active streaming or vault lock)
-    LaunchedEffect(activeCard.id, selectedTab, isSending, vaultLocked) {
+    LaunchedEffect(activeCard.id, activeConversationId, selectedTab, isSending, vaultLocked) {
         if (vaultLocked) return@LaunchedEffect
         while (true) {
             delay(3500)
             if (isSending || vaultLocked) continue
             when (selectedTab) {
                 MobileTab.CHAT -> {
-                    val updated = SanctuaryNetwork.fetchChatHistory("session_${activeCard.id}")
-                    if (updated.isNotEmpty() && updated != messages) {
+                    val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                    val updated = SanctuaryNetwork.fetchChatHistory(convId)
+                    val hasPendingRender = messages.any { !it.renderJobId.isNullOrBlank() }
+                    if (updated.isNotEmpty() && !hasPendingRender && updated != messages) {
                         messages = updated
                         galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
                     }
@@ -476,56 +542,69 @@ fun SanctuaryMainScreen() {
                                     Text("Sovereign local companions backed by 64-bit HMB.", fontSize = 12.sp, color = Color(0xFF94A3B8))
                                     Spacer(modifier = Modifier.height(10.dp))
 
-                                    // Instant Fantasy Generator
+                                    // 1-Click Sovereign Fantasy Character Forge
                                     Surface(
                                         shape = RoundedCornerShape(15.dp),
                                         color = Color(0x99161B26),
                                         border = BorderStroke(1.dp, Color(0x558B5CF6)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            OutlinedTextField(
-                                                value = fantasyConceptInput,
-                                                onValueChange = { fantasyConceptInput = it },
-                                                placeholder = { Text("✨ Describe a new companion…", fontSize = 12.5.sp, color = Color(0xFF94A3B8)) },
-                                                singleLine = true,
-                                                colors = OutlinedTextFieldDefaults.colors(
-                                                    focusedBorderColor = Color.Transparent,
-                                                    unfocusedBorderColor = Color.Transparent,
-                                                    focusedTextColor = Color.White,
-                                                    unfocusedTextColor = Color.White
-                                                ),
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Button(
-                                                onClick = {
-                                                    val concept = fantasyConceptInput.trim()
-                                                    if (concept.isNotEmpty() && !isGeneratingFantasy) {
-                                                        isGeneratingFantasy = true
-                                                        coroutineScope.launch {
-                                                            val (created, err) = SanctuaryNetwork.generateFantasy(concept)
-                                                            isGeneratingFantasy = false
-                                                            if (created != null) {
-                                                                fantasyConceptInput = ""
-                                                                cards = SanctuaryNetwork.fetchCards()
-                                                                activeCard = created
-                                                                selectedTab = MobileTab.CHAT
-                                                                showBanner("✨ Manifested ${created.name}!")
-                                                            } else {
-                                                                showBanner(err ?: "Could not generate companion")
+                                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                OutlinedTextField(
+                                                    value = fantasyConceptInput,
+                                                    onValueChange = { fantasyConceptInput = it },
+                                                    placeholder = { Text("✨ 1-Click Fantasy Forge (Card + Lore + Portrait)…", fontSize = 12.sp, color = Color(0xFF94A3B8)) },
+                                                    singleLine = true,
+                                                    colors = OutlinedTextFieldDefaults.colors(
+                                                        focusedBorderColor = Color.Transparent,
+                                                        unfocusedBorderColor = Color.Transparent,
+                                                        focusedTextColor = Color.White,
+                                                        unfocusedTextColor = Color.White
+                                                    ),
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        val concept = fantasyConceptInput.trim()
+                                                        if (concept.isNotEmpty() && !isGeneratingFantasy) {
+                                                            isGeneratingFantasy = true
+                                                            coroutineScope.launch {
+                                                                val (created, loreCnt, err) = SanctuaryNetwork.generateFantasy(concept, forgeRpMode, true)
+                                                                isGeneratingFantasy = false
+                                                                if (created != null) {
+                                                                    fantasyConceptInput = ""
+                                                                    cards = SanctuaryNetwork.fetchCards()
+                                                                    activeCard = created
+                                                                    selectedTab = MobileTab.CHAT
+                                                                    showBanner("✨ Forged ${created.name} ($loreCnt lorebooks)!")
+                                                                } else {
+                                                                    showBanner(err ?: "Could not forge companion")
+                                                                }
                                                             }
                                                         }
+                                                    },
+                                                    enabled = !isGeneratingFantasy && fantasyConceptInput.isNotBlank(),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6)),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(if (isGeneratingFantasy) "…" else "Forge", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                val modes = listOf("FantasyRpg" to "⚔️ Fantasy RPG", "SlowBurn" to "🕯️ Slow-Burn", "DevotedPartner" to "❤️ Devoted", "SliceOfLife" to "☕ Cozy", "CardPure" to "🎴 Card-Pure")
+                                                items(modes) { (mKey, mLabel) ->
+                                                    val sel = forgeRpMode == mKey
+                                                    Surface(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = if (sel) Color(0xFF8B5CF6) else Color(0x331E293B),
+                                                        border = BorderStroke(1.dp, if (sel) Color(0xFFEC4899) else Color(0x22FFFFFF)),
+                                                        modifier = Modifier.clickable { forgeRpMode = mKey }
+                                                    ) {
+                                                        Text(mLabel, fontSize = 10.5.sp, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                                                     }
-                                                },
-                                                enabled = !isGeneratingFantasy && fantasyConceptInput.isNotBlank(),
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6)),
-                                                shape = RoundedCornerShape(12.dp),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                                            ) {
-                                                Text(if (isGeneratingFantasy) "…" else "Create", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
                                             }
                                         }
                                     }
@@ -681,7 +760,17 @@ fun SanctuaryMainScreen() {
                                         .fillMaxSize()
                                         .imePadding()
                                 ) {
-                                    // Slim Scene + Selfie + Reset bar
+                                    // Slim RP Craft + Thread + Style + Continue + Director OOC + Selfie bar
+                                    val activeThreadTitle = cardThreads.find { it.id == activeConversationId }?.title ?: "Main Story"
+                                    val styleLabels = listOf(
+                                        "VividNovel" to "✍️ Vivid",
+                                        "ActionRpg" to "⚔️ Action",
+                                        "SlowBurnProse" to "🕯️ Slow-Burn",
+                                        "SnappyChat" to "⚡ Snappy",
+                                        "Unchained" to "🔥 Unchained"
+                                    )
+                                    val activeStyleLabel = styleLabels.find { it.first == rpState.writingStyle }?.second ?: "✍️ Vivid"
+
                                     LazyRow(
                                         modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -690,14 +779,72 @@ fun SanctuaryMainScreen() {
                                         item {
                                             Surface(
                                                 shape = RoundedCornerShape(9.dp),
+                                                color = Color(0x388B5CF6),
+                                                border = BorderStroke(1.dp, Color(0x77C084FC)),
+                                                modifier = Modifier.clickable {
+                                                    coroutineScope.launch {
+                                                        cardThreads = SanctuaryNetwork.fetchThreads(activeCard.id)
+                                                        showThreadPicker = true
+                                                    }
+                                                }
+                                            ) {
+                                                Text("📖 $activeThreadTitle ▾", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                            }
+                                        }
+                                        item {
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
                                                 color = Color(0x33EC4899),
                                                 border = BorderStroke(1.dp, Color(0x66EC4899)),
                                                 modifier = Modifier.clickable {
-                                                    selectedTab = MobileTab.PARTNER
-                                                    partnerSubTab = 0
+                                                    val idx = styleLabels.indexOfFirst { it.first == rpState.writingStyle }.coerceAtLeast(0)
+                                                    val next = styleLabels[(idx + 1) % styleLabels.size]
+                                                    rpState = rpState.copy(writingStyle = next.first)
+                                                    coroutineScope.launch {
+                                                        SanctuaryNetwork.saveRoleplayConfig(activeCard.id, rpState.mode, writingStyle = next.first)
+                                                        showBanner("Style: ${next.second}")
+                                                    }
                                                 }
                                             ) {
-                                                Text("💖 ${partnerStatus.activeMood}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF9A8D4), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                                Text(activeStyleLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFF9A8D4), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                            }
+                                        }
+                                        item {
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = Color(0x3010B981),
+                                                border = BorderStroke(1.dp, Color(0x6610B981)),
+                                                modifier = Modifier.clickable {
+                                                    if (!isSending) {
+                                                        isSending = true
+                                                        showBanner("▶ Continuing narration…")
+                                                        coroutineScope.launch {
+                                                            val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                                                            val ooc = directorNoteInput.trim().takeIf { it.isNotEmpty() }
+                                                            if (ooc != null) directorNoteInput = ""
+                                                            val ok = SanctuaryNetwork.continueNarration(activeCard.id, convId, ooc, rpState.writingStyle)
+                                                            if (ok) {
+                                                                val synced = SanctuaryNetwork.fetchChatHistory(convId)
+                                                                if (synced.isNotEmpty()) messages = synced
+                                                            } else {
+                                                                showBanner("Could not continue narration")
+                                                            }
+                                                            isSending = false
+                                                        }
+                                                    }
+                                                }
+                                            ) {
+                                                Text("▶ Continue", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFA7F3D0), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                            }
+                                        }
+                                        item {
+                                            Surface(
+                                                shape = RoundedCornerShape(9.dp),
+                                                color = if (showDirectorBar) Color(0x66EC4899) else Color(0x28FFFFFF),
+                                                border = BorderStroke(1.dp, if (showDirectorBar) Color(0xFFEC4899) else Color(0x33FFFFFF)),
+                                                modifier = Modifier.clickable { showDirectorBar = !showDirectorBar }
+                                            ) {
+                                                Text("🎬 OOC", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                                             }
                                         }
                                         item {
@@ -708,9 +855,9 @@ fun SanctuaryMainScreen() {
                                                 modifier = Modifier.clickable {
                                                     showBanner("📷 Generating local selfie…")
                                                     coroutineScope.launch {
-                                                        val (msg, url) = SanctuaryNetwork.requestSelfie("", activeSceneStage, activeCard.id)
+                                                        val (msg, url) = SanctuaryNetwork.requestSelfie("", rpState.location.ifBlank { activeSceneStage }, activeCard.id)
                                                         if (url != null) {
-                                                            refreshCardData(activeCard)
+                                                            refreshCardData(activeCard, activeConversationId)
                                                             showBanner("✨ Selfie saved to Chat & Moments!")
                                                         } else {
                                                             showBanner(msg)
@@ -729,18 +876,6 @@ fun SanctuaryMainScreen() {
                                                 modifier = Modifier.clickable { confirmResetOpen = true }
                                             ) {
                                                 Text("🧹 Reset", fontSize = 11.sp, color = Color(0xFFCBD5E1), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                                            }
-                                        }
-                                        val scenes = listOf("🏠 Bedroom", "⛩️ Shrine", "🏙️ Cyber City", "🏰 Manor", "🌊 Springs")
-                                        items(scenes) { sc ->
-                                            val isSel = activeSceneStage == sc
-                                            Surface(
-                                                shape = RoundedCornerShape(9.dp),
-                                                color = if (isSel) Color(0x55EC4899) else Color(0x1EFFFFFF),
-                                                border = BorderStroke(1.dp, if (isSel) Color(0xFFEC4899) else Color(0x18FFFFFF)),
-                                                modifier = Modifier.clickable { activeSceneStage = sc }
-                                            ) {
-                                                Text(sc, fontSize = 11.sp, color = if (isSel) Color.White else Color(0xFF94A3B8), modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
                                             }
                                         }
                                     }
@@ -765,12 +900,34 @@ fun SanctuaryMainScreen() {
                                                 onRegenerate = {
                                                     if (!isSending) {
                                                         isSending = true
-                                                        showBanner("↻ Regenerating response…")
+                                                        showBanner("↻ Generating new swipe take…")
                                                         coroutineScope.launch {
-                                                            SanctuaryNetwork.regenerateLastReply(activeCard.id)
-                                                            val synced = SanctuaryNetwork.fetchChatHistory("session_${activeCard.id}")
+                                                            val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                                                            val ooc = directorNoteInput.trim().takeIf { it.isNotEmpty() }
+                                                            if (ooc != null) directorNoteInput = ""
+                                                            SanctuaryNetwork.regenerateLastReply(activeCard.id, convId, ooc, rpState.writingStyle)
+                                                            val synced = SanctuaryNetwork.fetchChatHistory(convId)
                                                             if (synced.isNotEmpty()) messages = synced
                                                             isSending = false
+                                                        }
+                                                    }
+                                                },
+                                                onSwipe = { msgId, targetIdx ->
+                                                    coroutineScope.launch {
+                                                        if (SanctuaryNetwork.selectSwipe(msgId, targetIdx)) {
+                                                            val synced = SanctuaryNetwork.fetchChatHistory(activeConversationId.ifBlank { "session_${activeCard.id}" })
+                                                            if (synced.isNotEmpty()) messages = synced
+                                                        }
+                                                    }
+                                                },
+                                                onFork = { target ->
+                                                    val id = target.id ?: return@ChatBubble
+                                                    coroutineScope.launch {
+                                                        val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                                                        val newConv = SanctuaryNetwork.forkThread(convId, activeCard.id, id)
+                                                        if (newConv != null) {
+                                                            refreshCardData(activeCard, newConv)
+                                                            showBanner("🌿 Branched into new story timeline!")
                                                         }
                                                     }
                                                 },
@@ -827,6 +984,36 @@ fun SanctuaryMainScreen() {
                                     }
 
                                     Spacer(modifier = Modifier.height(4.dp))
+
+                                    if (showDirectorBar) {
+                                        Surface(
+                                            shape = RoundedCornerShape(14.dp),
+                                            color = Color(0x388B5CF6),
+                                            border = BorderStroke(1.dp, Color(0x66C084FC)),
+                                            modifier = Modifier.fillMaxWidth().padding(bottom = 5.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text("🎬 OOC", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFDDD6FE))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                OutlinedTextField(
+                                                    value = directorNoteInput,
+                                                    onValueChange = { directorNoteInput = it },
+                                                    placeholder = { Text("Secret scene direction for next turn…", fontSize = 11.5.sp, color = Color(0xFFCBD5E1)) },
+                                                    singleLine = true,
+                                                    colors = OutlinedTextFieldDefaults.colors(
+                                                        focusedBorderColor = Color.Transparent,
+                                                        unfocusedBorderColor = Color.Transparent,
+                                                        focusedTextColor = Color.White,
+                                                        unfocusedTextColor = Color.White
+                                                    ),
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
 
                                     // Compact Floating Glass Composer
                                     Surface(
@@ -1150,6 +1337,88 @@ fun SanctuaryMainScreen() {
                                                     }
                                                 }
 
+                                                Text("⚔️ Roleplay Mode & Scene Brain (${rpState.affectMood})", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    val rpModes = listOf(
+                                                        "FantasyRpg" to "⚔️ Fantasy RPG",
+                                                        "SlowBurn" to "🕯️ Slow-Burn",
+                                                        "DevotedPartner" to "❤️ Devoted",
+                                                        "SliceOfLife" to "☕ Slice of Life",
+                                                        "CardPure" to "🎴 Card-Pure"
+                                                    )
+                                                    items(rpModes) { (mKey, mLabel) ->
+                                                        val sel = rpState.mode == mKey
+                                                        Surface(
+                                                            shape = RoundedCornerShape(11.dp),
+                                                            color = if (sel) Color(0xFF8B5CF6) else Color(0x441E2436),
+                                                            border = BorderStroke(1.dp, if (sel) Color(0xFFEC4899) else Color(0x26FFFFFF)),
+                                                            modifier = Modifier.clickable {
+                                                                rpState = rpState.copy(mode = mKey)
+                                                                coroutineScope.launch {
+                                                                    SanctuaryNetwork.saveRoleplayConfig(activeCard.id, mKey, rpState.writingStyle, rpState.authorsNote, rpState.location, rpState.activity)
+                                                                    SanctuaryNetwork.fetchPartnerStatus(activeCard.id)?.let { partnerStatus = it }
+                                                                    showBanner("RP Mode: $mLabel")
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Text(mLabel, fontSize = 11.5.sp, color = Color.White, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                                                        }
+                                                    }
+                                                }
+                                                OutlinedTextField(
+                                                    value = rpState.location,
+                                                    onValueChange = { rpState = rpState.copy(location = it) },
+                                                    placeholder = { Text("Scene location (e.g. Moonspire Tavern)…", color = Color(0xFF64748B)) },
+                                                    singleLine = true,
+                                                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color(0xFF8B5CF6), unfocusedBorderColor = Color(0x28FFFFFF), focusedTextColor = Color.White, unfocusedTextColor = Color.White),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                OutlinedTextField(
+                                                    value = rpState.authorsNote,
+                                                    onValueChange = { rpState = rpState.copy(authorsNote = it) },
+                                                    placeholder = { Text("Depth-injected Author's Note (pinned near chat end)…", color = Color(0xFF64748B)) },
+                                                    maxLines = 3,
+                                                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color(0xFF8B5CF6), unfocusedBorderColor = Color(0x28FFFFFF), focusedTextColor = Color.White, unfocusedTextColor = Color.White),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Button(
+                                                        onClick = {
+                                                            coroutineScope.launch {
+                                                                if (SanctuaryNetwork.saveRoleplayConfig(activeCard.id, rpState.mode, rpState.writingStyle, rpState.authorsNote, rpState.location, rpState.activity)) {
+                                                                    showBanner("💾 Saved Fantasy RP Brain!")
+                                                                }
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f),
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                                                    ) { Text("💾 Save RP", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            coroutineScope.launch {
+                                                                showBanner("📜 Distilling chapter into .hmb…")
+                                                                val (_, msg) = SanctuaryNetwork.summarizeChapter(activeCard.id)
+                                                                SanctuaryNetwork.fetchRoleplayState(activeCard.id)?.let { rpState = it }
+                                                                showBanner(msg)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f),
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        border = BorderStroke(1.dp, Color(0xFF8B5CF6))
+                                                    ) { Text("📜 Summarize (${rpState.chapterCount})", fontSize = 11.5.sp, color = Color(0xFFDDD6FE)) }
+                                                }
+                                                if (rpState.rollingSummary.isNotBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        color = Color(0x440F172A),
+                                                        border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text(rpState.rollingSummary, fontSize = 11.5.sp, color = Color(0xFFCBD5E1), lineHeight = 16.sp, modifier = Modifier.padding(10.dp))
+                                                    }
+                                                }
+
                                                 Text("Active Mood", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
                                                 val moods = listOf(
                                                     "CozyCaring" to "🥐 Cozy Caring",
@@ -1232,7 +1501,11 @@ fun SanctuaryMainScreen() {
                                                 ) { Text("Apply Outfit 👗", fontWeight = FontWeight.Bold) }
 
                                                 Text("Offline Neural Voice (${activeCard.voiceModel})", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 14.sp)
-                                                val voices = listOf("af_heart" to "Heart", "af_bella" to "Bella", "af_sarah" to "Sarah", "af_nicole" to "Nicole", "af_sky" to "Sky", "bf_emma" to "Emma", "am_adam" to "Adam")
+                                                val voices = if (availableVoices.isNotEmpty()) {
+                                                    availableVoices.map { it.id to it.name }
+                                                } else {
+                                                    listOf("af_heart" to "Heart", "af_bella" to "Bella", "af_sarah" to "Sarah", "af_nicole" to "Nicole", "af_sky" to "Sky", "bf_emma" to "Emma", "am_adam" to "Adam")
+                                                }
                                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                     items(voices) { (vid, vlabel) ->
                                                         val sel = activeCard.voiceModel == vid
@@ -1643,6 +1916,39 @@ fun SanctuaryMainScreen() {
             // Fullscreen Photo Lightbox
             selectedImageForViewer?.let { (imgUrl, caption) ->
                 FullscreenImageViewer(imgUrl = imgUrl, caption = caption, onDismiss = { selectedImageForViewer = null })
+            }
+
+            // Story Threads & Branches Modal
+            if (showThreadPicker) {
+                ThreadPickerDialog(
+                    companionName = activeCard.name,
+                    threads = cardThreads.ifEmpty { listOf(ChatThreadMobile("session_${activeCard.id}", "Main Story", true, messages.size)) },
+                    activeThreadId = activeConversationId,
+                    onSelect = { convId ->
+                        showThreadPicker = false
+                        coroutineScope.launch { refreshCardData(activeCard, convId) }
+                    },
+                    onCreateNew = { title ->
+                        coroutineScope.launch {
+                            val newId = SanctuaryNetwork.createThread(activeCard.id, title.ifBlank { null })
+                            if (newId != null) {
+                                showThreadPicker = false
+                                refreshCardData(activeCard, newId)
+                                showBanner("✨ Started new story thread!")
+                            }
+                        }
+                    },
+                    onDeleteBranch = { convId ->
+                        coroutineScope.launch {
+                            if (SanctuaryNetwork.deleteThread(convId)) {
+                                val nextConv = if (activeConversationId == convId) "session_${activeCard.id}" else activeConversationId
+                                refreshCardData(activeCard, nextConv)
+                                showBanner("Story branch deleted")
+                            }
+                        }
+                    },
+                    onDismiss = { showThreadPicker = false }
+                )
             }
 
             // Scrollable Companions Slide Drawer (with edge-to-edge safe insets)

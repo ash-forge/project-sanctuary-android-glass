@@ -104,6 +104,8 @@ object SanctuaryNetwork {
                     llmHealthy = llm?.optBoolean("healthy", false) ?: false,
                     llmEngine = llm?.optString("engine", "Standby") ?: "Standby",
                     llmModel = llm?.optString("activeModel", "") ?: "",
+                    llmHardwareBackend = llm?.optString("hardwareBackend", "") ?: "",
+                    llmSupportsHotSwap = llm?.optBoolean("supportsHotSwap", false) ?: false,
                     diffusionAvailable = diff?.optBoolean("available", false) ?: false,
                     diffusionEngine = diff?.optString("engine", "Standby") ?: "Standby",
                     voiceEngine = voice?.optString("engine", "offline") ?: "offline",
@@ -195,7 +197,9 @@ object SanctuaryNetwork {
         scenario = obj.optString("scenario", ""),
         visualAnchor = obj.optString("visualAnchor", ""),
         avatarPath = obj.optString("avatarPath", ""),
-        voiceModel = obj.optString("voiceModel", "af_heart").ifBlank { "af_heart" }
+        voiceModel = obj.optString("voiceModel", "af_heart").ifBlank { "af_heart" },
+        loraModel = obj.optString("loraModel", "").takeIf { it.isNotBlank() && it != "null" },
+        loraWeight = obj.optDouble("loraWeight", 0.8).toFloat()
     )
 
     suspend fun fetchCards(): List<CharacterCardMobile> = withContext(Dispatchers.IO) {
@@ -230,6 +234,8 @@ object SanctuaryNetwork {
                 put("visualAnchor", card.visualAnchor)
                 put("avatarPath", card.avatarPath)
                 put("voiceModel", card.voiceModel)
+                if (!card.loraModel.isNullOrBlank()) put("loraModel", card.loraModel)
+                put("loraWeight", card.loraWeight.toDouble())
             }
             val body = obj.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/cards").post(body).build()
@@ -242,28 +248,53 @@ object SanctuaryNetwork {
         }
     }
 
-    suspend fun generateFantasy(concept: String): Pair<CharacterCardMobile?, String?> = withContext(Dispatchers.IO) {
+    suspend fun generateFantasy(
+        concept: String,
+        rpMode: String = "FantasyRpg",
+        generatePortrait: Boolean = true
+    ): Triple<CharacterCardMobile?, Int, String?> = withContext(Dispatchers.IO) {
         try {
-            val body = JSONObject().put("concept", concept).toString().toRequestBody(jsonMediaType)
+            val payload = JSONObject().apply {
+                put("concept", concept)
+                put("rpMode", rpMode)
+                put("generatePortrait", generatePortrait)
+            }
+            val body = payload.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/cards/generate-fantasy").post(body).build()
             client.newCall(req).execute().use { resp ->
-                if (checkLocked(resp.code)) return@withContext Pair(null, "Vault locked")
+                if (checkLocked(resp.code)) return@withContext Triple(null, 0, "Vault locked")
                 val obj = JSONObject(resp.body?.string() ?: "{}")
                 if (resp.isSuccessful && obj.optBoolean("ok", false) && obj.has("card")) {
-                    Pair(parseCard(obj.getJSONObject("card")), null)
+                    val loreCount = obj.optJSONArray("lorebooks")?.length() ?: 0
+                    Triple(parseCard(obj.getJSONObject("card")), loreCount, null)
                 } else {
-                    Pair(null, obj.optString("error", "Generation failed (${resp.code})"))
+                    Triple(null, 0, obj.optString("error", "Generation failed (${resp.code})"))
                 }
             }
         } catch (e: Exception) {
-            Pair(null, e.localizedMessage ?: "Network error")
+            Triple(null, 0, e.localizedMessage ?: "Network error")
         }
     }
 
-    // ── Chat History, Real-Time SSE Streaming & Message CRUD ──────────────
+    // ── Chat History, Real-Time SSE Streaming, Swipes, Threads, Forks & Async Scenes ──
+    private fun parseSwipes(obj: JSONObject, fallbackContent: String): Pair<List<String>, Int> {
+        val arr = obj.optJSONArray("swipes")
+        val list = mutableListOf<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i, "")
+                if (s.isNotBlank()) list.add(s)
+            }
+        }
+        if (list.isEmpty() && fallbackContent.isNotBlank()) list.add(fallbackContent)
+        val idx = obj.optInt("activeSwipeIndex", 0).coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        return Pair(list, idx)
+    }
+
     suspend fun fetchChatHistory(convId: String = "session_default_card"): List<ChatMessageItem> = withContext(Dispatchers.IO) {
         try {
-            val request = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/history/$convId").get().build()
+            val encoded = URLEncoder.encode(convId, "UTF-8")
+            val request = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/history/$encoded").get().build()
             client.newCall(request).execute().use { resp ->
                 if (checkLocked(resp.code)) return@withContext emptyList()
                 if (resp.isSuccessful) {
@@ -275,7 +306,8 @@ object SanctuaryNetwork {
                         val role = obj.optString("role", "user")
                         val content = obj.optString("content", "")
                         val imgUrl = resolveUrl(obj.optString("imageUrl", ""))
-                        list.add(ChatMessageItem(id = msgId, role = role, content = content, imageUrl = imgUrl))
+                        val (swipes, activeIdx) = parseSwipes(obj, content)
+                        list.add(ChatMessageItem(id = msgId, role = role, content = content, imageUrl = imgUrl, swipes = swipes, activeSwipeIndex = activeIdx))
                     }
                     list
                 } else emptyList()
@@ -288,12 +320,17 @@ object SanctuaryNetwork {
     suspend fun streamMessage(
         message: String,
         cardId: String,
+        conversationId: String = "session_$cardId",
+        directorNote: String? = null,
+        writingStyle: String? = null,
         onToken: (String) -> Unit
-    ): Triple<Int?, String, String?> = withContext(Dispatchers.IO) {
+    ): StreamTurnResult = withContext(Dispatchers.IO) {
         val payload = JSONObject().apply {
-            put("conversationId", "session_$cardId")
+            put("conversationId", conversationId)
             put("cardId", cardId)
             put("message", message)
+            if (!directorNote.isNullOrBlank()) put("directorNote", directorNote.trim())
+            if (!writingStyle.isNullOrBlank()) put("writingStyle", writingStyle.trim())
         }.toString()
 
         // Try live SSE streaming first
@@ -306,14 +343,17 @@ object SanctuaryNetwork {
 
             client.newCall(req).execute().use { resp ->
                 if (checkLocked(resp.code)) {
-                    return@withContext Triple(null, "Privacy Vault is locked. Unlock with your PIN to continue.", null)
+                    return@withContext StreamTurnResult(null, "Privacy Vault is locked. Unlock with your PIN to continue.", null)
                 }
                 if (resp.isSuccessful && resp.body != null) {
                     val reader = BufferedReader(InputStreamReader(resp.body!!.byteStream(), Charsets.UTF_8))
                     val full = StringBuilder()
                     var finalReply: String? = null
                     var finalSelfie: String? = null
+                    var finalRenderJobId: String? = null
                     var finalId: Int? = null
+                    var finalSwipes: List<String> = emptyList()
+                    var finalIdx = 0
 
                     while (true) {
                         val line = reader.readLine() ?: break
@@ -333,7 +373,11 @@ object SanctuaryNetwork {
                                 "done" -> {
                                     finalReply = evt.optString("reply", "").ifBlank { null }
                                     finalSelfie = resolveUrl(evt.optString("selfieUrl", ""))
+                                    finalRenderJobId = evt.optString("renderJobId", "").takeIf { it.isNotBlank() && it != "null" }
                                     finalId = evt.optInt("messageId", -1).takeIf { it > 0 }
+                                    val parsed = parseSwipes(evt, finalReply ?: full.toString())
+                                    finalSwipes = parsed.first
+                                    finalIdx = parsed.second
                                 }
                             }
                         } catch (_: Exception) {
@@ -341,23 +385,30 @@ object SanctuaryNetwork {
                     }
 
                     val text = finalReply ?: full.toString().ifBlank { "I'm right here with you." }
-                    return@withContext Triple(finalId, text, finalSelfie)
+                    return@withContext StreamTurnResult(finalId, text, finalSelfie, finalRenderJobId, finalSwipes, finalIdx)
                 }
             }
         } catch (_: Exception) {
             // Fall back to classic /api/chat/send
         }
 
-        val (reply, selfie, msgId) = sendMessageBlocking(message, cardId)
-        Triple(msgId, reply, selfie)
+        sendMessageBlocking(message, cardId, conversationId, directorNote, writingStyle)
     }
 
-    private suspend fun sendMessageBlocking(message: String, cardId: String): Triple<String, String?, Int?> = withContext(Dispatchers.IO) {
+    private suspend fun sendMessageBlocking(
+        message: String,
+        cardId: String,
+        conversationId: String,
+        directorNote: String?,
+        writingStyle: String?
+    ): StreamTurnResult = withContext(Dispatchers.IO) {
         try {
             val json = JSONObject().apply {
-                put("conversationId", "session_$cardId")
+                put("conversationId", conversationId)
                 put("cardId", cardId)
                 put("message", message)
+                if (!directorNote.isNullOrBlank()) put("directorNote", directorNote.trim())
+                if (!writingStyle.isNullOrBlank()) put("writingStyle", writingStyle.trim())
             }
             val request = Request.Builder()
                 .url("${serverBaseUrl.trimEnd('/')}/api/chat/send")
@@ -365,25 +416,54 @@ object SanctuaryNetwork {
                 .build()
 
             client.newCall(request).execute().use { resp ->
-                if (checkLocked(resp.code)) return@withContext Triple("Privacy Vault is locked.", null, null)
+                if (checkLocked(resp.code)) return@withContext StreamTurnResult(null, "Privacy Vault is locked.", null)
                 if (resp.isSuccessful) {
                     val respJson = JSONObject(resp.body?.string() ?: "{}")
                     val reply = respJson.optString("reply", "I'm right here with you.")
                     val selfieUrl = resolveUrl(respJson.optString("selfieUrl", ""))
+                    val renderJobId = respJson.optString("renderJobId", "").takeIf { it.isNotBlank() && it != "null" }
                     val msgId = respJson.optInt("messageId", -1).takeIf { it > 0 }
-                    Triple(reply, selfieUrl, msgId)
-                } else Triple("Server returned error ${resp.code}", null, null)
+                    val (swipes, idx) = parseSwipes(respJson, reply)
+                    StreamTurnResult(msgId, reply, selfieUrl, renderJobId, swipes, idx)
+                } else StreamTurnResult(null, "Server returned error ${resp.code}", null)
             }
         } catch (e: Exception) {
-            Triple("Network error: ${e.localizedMessage ?: "Unable to connect"}", null, null)
+            StreamTurnResult(null, "Network error: ${e.localizedMessage ?: "Unable to connect"}", null)
         }
     }
 
-    suspend fun regenerateLastReply(cardId: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun pollRenderJob(jobId: String): AsyncRenderStatusMobile? = withContext(Dispatchers.IO) {
+        try {
+            val encoded = URLEncoder.encode(jobId, "UTF-8")
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/render/$encoded").get().build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                AsyncRenderStatusMobile(
+                    jobId = obj.optString("jobId", jobId),
+                    status = obj.optString("status", "rendering"),
+                    messageId = obj.optInt("messageId", -1).takeIf { it > 0 },
+                    imageUrl = resolveUrl(obj.optString("imageUrl", "")),
+                    error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" }
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun regenerateLastReply(
+        cardId: String,
+        conversationId: String = "session_$cardId",
+        directorNote: String? = null,
+        writingStyle: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
         try {
             val body = JSONObject().apply {
-                put("conversationId", "session_$cardId")
+                put("conversationId", conversationId)
                 put("cardId", cardId)
+                if (!directorNote.isNullOrBlank()) put("directorNote", directorNote.trim())
+                if (!writingStyle.isNullOrBlank()) put("writingStyle", writingStyle.trim())
             }.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/regenerate").post(body).build()
             client.newCall(req).execute().use { resp ->
@@ -392,6 +472,210 @@ object SanctuaryNetwork {
             }
         } catch (_: Exception) {
             false
+        }
+    }
+
+    suspend fun selectSwipe(messageId: Int, index: Int): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply {
+                put("messageId", messageId)
+                put("index", index)
+            }.toString().toRequestBody(jsonMediaType)
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/swipe").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code)) return@withContext false
+                resp.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun continueNarration(
+        cardId: String,
+        conversationId: String = "session_$cardId",
+        directorNote: String? = null,
+        writingStyle: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply {
+                put("conversationId", conversationId)
+                put("cardId", cardId)
+                if (!directorNote.isNullOrBlank()) put("directorNote", directorNote.trim())
+                if (!writingStyle.isNullOrBlank()) put("writingStyle", writingStyle.trim())
+            }.toString().toRequestBody(jsonMediaType)
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/continue").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code)) return@withContext false
+                resp.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun fetchThreads(cardId: String): List<ChatThreadMobile> = withContext(Dispatchers.IO) {
+        try {
+            val encoded = URLEncoder.encode(cardId, "UTF-8")
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/threads/$encoded").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code) || !resp.isSuccessful) return@withContext emptyList()
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                val arr = obj.optJSONArray("threads") ?: return@withContext emptyList()
+                val out = mutableListOf<ChatThreadMobile>()
+                for (i in 0 until arr.length()) {
+                    val t = arr.getJSONObject(i)
+                    out.add(
+                        ChatThreadMobile(
+                            id = t.optString("id", "session_$cardId"),
+                            title = t.optString("title", "Main Story"),
+                            isMain = t.optBoolean("isMain", false),
+                            messageCount = t.optInt("messageCount", 0),
+                            lastPreview = t.optString("lastPreview", "")
+                        )
+                    )
+                }
+                out
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    suspend fun createThread(cardId: String, title: String? = null): String? = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply {
+                put("cardId", cardId)
+                if (!title.isNullOrBlank()) put("title", title.trim())
+            }.toString().toRequestBody(jsonMediaType)
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/threads").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code) || !resp.isSuccessful) return@withContext null
+                JSONObject(resp.body?.string() ?: "{}").optString("conversationId", "").ifBlank { null }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun forkThread(conversationId: String, cardId: String, messageId: Int, title: String? = null): String? = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply {
+                put("conversationId", conversationId)
+                put("cardId", cardId)
+                put("messageId", messageId)
+                if (!title.isNullOrBlank()) put("title", title.trim())
+            }.toString().toRequestBody(jsonMediaType)
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/fork").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code) || !resp.isSuccessful) return@withContext null
+                JSONObject(resp.body?.string() ?: "{}").optString("conversationId", "").ifBlank { null }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun deleteThread(conversationId: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val encoded = URLEncoder.encode(conversationId, "UTF-8")
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/threads/$encoded").delete().build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code)) return@withContext false
+                resp.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun fetchRoleplayState(cardId: String): RoleplayStateMobile? = withContext(Dispatchers.IO) {
+        try {
+            val encoded = URLEncoder.encode(cardId, "UTF-8")
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/partner/rp-state/$encoded").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code) || !resp.isSuccessful) return@withContext null
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                val cfg = obj.optJSONObject("config")
+                val aff = obj.optJSONObject("affect")
+                val chr = obj.optJSONObject("chronicle")
+                RoleplayStateMobile(
+                    mode = cfg?.optString("mode", "FantasyRpg") ?: "FantasyRpg",
+                    writingStyle = cfg?.optString("writingStyle", "VividNovel") ?: "VividNovel",
+                    authorsNote = cfg?.optString("authorsNote", "") ?: "",
+                    authorsNoteDepth = cfg?.optInt("authorsNoteDepth", 2) ?: 2,
+                    location = cfg?.optString("location", "") ?: "",
+                    activity = cfg?.optString("activity", "") ?: "",
+                    affectMood = aff?.optString("primaryMood", "Attentive") ?: "Attentive",
+                    chapterCount = chr?.optInt("chapterCount", 0) ?: 0,
+                    rollingSummary = chr?.optString("rollingSummary", "") ?: ""
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    suspend fun saveRoleplayConfig(
+        cardId: String,
+        mode: String,
+        writingStyle: String? = null,
+        authorsNote: String? = null,
+        location: String? = null,
+        activity: String? = null
+    ): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val body = JSONObject().apply {
+                put("cardId", cardId)
+                put("mode", mode)
+                if (writingStyle != null) put("writingStyle", writingStyle)
+                if (authorsNote != null) put("authorsNote", authorsNote)
+                if (location != null) put("location", location)
+                if (activity != null) put("activity", activity)
+            }.toString().toRequestBody(jsonMediaType)
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/partner/rp-config").post(body).build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code)) return@withContext false
+                resp.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun summarizeChapter(cardId: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val encoded = URLEncoder.encode(cardId, "UTF-8")
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/partner/summarize/$encoded").post("{}".toRequestBody(jsonMediaType)).build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code)) return@withContext Pair(false, "Vault locked")
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                Pair(resp.isSuccessful && obj.optBoolean("ok", false), obj.optString("message", "Chapter summarized"))
+            }
+        } catch (e: Exception) {
+            Pair(false, e.localizedMessage ?: "Network error")
+        }
+    }
+
+    suspend fun fetchVoices(): List<SovereignVoiceMobile> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/voice/voices").get().build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code) || !resp.isSuccessful) return@withContext emptyList()
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                val arr = obj.optJSONArray("voices") ?: return@withContext emptyList()
+                val out = mutableListOf<SovereignVoiceMobile>()
+                for (i in 0 until arr.length()) {
+                    val v = arr.getJSONObject(i)
+                    val id = v.optString("id", "")
+                    if (id.isNotBlank()) {
+                        out.add(SovereignVoiceMobile(id, v.optString("name", id), v.optString("engine", "studio-default")))
+                    }
+                }
+                out
+            }
+        } catch (_: Exception) {
+            emptyList()
         }
     }
 
