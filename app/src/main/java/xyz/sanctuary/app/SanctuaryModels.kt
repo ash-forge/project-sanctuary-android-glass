@@ -49,7 +49,38 @@ data class StreamTurnResult(
     val selfieUrl: String?,
     val renderJobId: String? = null,
     val swipes: List<String> = emptyList(),
-    val activeSwipeIndex: Int = 0
+    val activeSwipeIndex: Int = 0,
+    val streamInterrupted: Boolean = false
+)
+
+data class InflightTurnMobile(
+    val active: Boolean = false,
+    val conversationId: String = "",
+    val cardId: String = "",
+    val cardName: String = "",
+    val partialReply: String = "",
+    val messageId: Int? = null,
+    val renderJobId: String? = null,
+    val error: String? = null
+)
+
+data class LoraInfoMobile(
+    val name: String,
+    val fileName: String,
+    val baseModel: String = "SD 1.5",
+    val compatible: Boolean = true,
+    val defaultWeight: Float = 0.8f,
+    val suggestedTriggerWords: String = "",
+    val source: String = "Sanctuary"
+)
+
+data class VoicePlaybackState(
+    val isLoading: Boolean = false,
+    val isPlaying: Boolean = false,
+    val activeKey: String? = null,
+    val chunkIndex: Int = 0,
+    val totalChunks: Int = 0,
+    val engine: String = ""
 )
 
 data class AsyncRenderStatusMobile(
@@ -100,6 +131,8 @@ data class UserProfileMobile(
     val id: String = "default_user",
     val userName: String = "Daniel",
     val userNickname: String = "babe",
+    val gender: String = "",
+    val pronouns: String = "",
     val hobbies: String = "Gaming, Tech, AI, Music",
     val favoriteFoods: String = "Pizza, Coffee, Steak",
     val loveLanguage: String = "Words of Affirmation & Quality Time",
@@ -115,13 +148,23 @@ data class ServerHealthMobile(
     val online: Boolean = false,
     val version: String = "2.0.0",
     val llmHealthy: Boolean = false,
+    val llmInstalled: Boolean = false,
+    val llmCanStart: Boolean = false,
+    val llmManaged: Boolean = false,
     val llmEngine: String = "Standby",
     val llmModel: String = "",
     val llmHardwareBackend: String = "",
     val llmSupportsHotSwap: Boolean = false,
     val diffusionAvailable: Boolean = false,
+    val diffusionInstalled: Boolean = false,
+    val diffusionCanStart: Boolean = false,
+    val diffusionManaged: Boolean = false,
     val diffusionEngine: String = "Standby",
     val voiceEngine: String = "offline",
+    val voiceIsNeural: Boolean = false,
+    val voiceInstalled: Boolean = false,
+    val voiceCanStart: Boolean = false,
+    val voiceManaged: Boolean = false,
     val hmbFormat: String = "HAVENMEM-64bit-v2",
     val hmbRecords: Int = 0,
     val hmbCognitiveAnchors: Int = 0,
@@ -135,15 +178,28 @@ data class CharacterCardMobile(
     val name: String,
     val tagline: String,
     val firstMsg: String = "",
+    val alternateGreetings: List<String> = emptyList(),
     val description: String = "",
     val personality: String = "",
     val scenario: String = "",
+    val systemPrompt: String = "",
+    val mesExample: String = "",
+    val postHistoryInstructions: String = "",
     val visualAnchor: String = "",
     val avatarPath: String = "",
     val voiceModel: String = "af_heart",
     val loraModel: String? = null,
-    val loraWeight: Float = 0.8f
+    val loraWeight: Float = 0.8f,
+    val loraTriggers: String? = null,
+    val secondaryLoraModel: String? = null,
+    val secondaryLoraWeight: Float = 0.6f,
+    val autoMatchLoras: Boolean = true,
+    val lastChatAt: String? = null,
+    val userMessageCount: Int = 0
 ) {
+    val hasActiveChat: Boolean
+        get() = userMessageCount > 0 || !lastChatAt.isNullOrBlank()
+
     fun initials(): String {
         val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
         return when {

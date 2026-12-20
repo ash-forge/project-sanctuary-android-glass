@@ -1,12 +1,18 @@
 package xyz.sanctuary.app
 
+import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,9 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,9 +67,33 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
+        SanctuaryBackgroundService.ensureChannels(this)
+        handleDeepLinkIntent(intent)
         setContent {
             SanctuaryMainScreen()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleDeepLinkIntent(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        SanctuarySessionStore.isAppInForeground = true
+    }
+
+    override fun onStop() {
+        SanctuarySessionStore.isAppInForeground = false
+        super.onStop()
+    }
+
+    private fun handleDeepLinkIntent(intent: Intent?) {
+        val cardId = intent?.getStringExtra(SanctuaryBackgroundService.EXTRA_CARD_ID) ?: return
+        val convId = intent.getStringExtra(SanctuaryBackgroundService.EXTRA_CONV_ID) ?: "session_$cardId"
+        SanctuarySessionStore.queueDeepLink(cardId, convId)
     }
 }
 
@@ -112,20 +144,31 @@ fun SanctuaryMainScreen() {
     var discoverySearch by remember { mutableStateOf("") }
     var fantasyConceptInput by remember { mutableStateOf("") }
     var forgeRpMode by remember { mutableStateOf("FantasyRpg") }
-    var isGeneratingFantasy by remember { mutableStateOf(false) }
 
     var activeConversationId by remember { mutableStateOf("session_${cards.first().id}") }
     var cardThreads by remember { mutableStateOf(emptyList<ChatThreadMobile>()) }
     var showThreadPicker by remember { mutableStateOf(false) }
     var rpState by remember { mutableStateOf(RoleplayStateMobile()) }
     var availableVoices by remember { mutableStateOf(emptyList<SovereignVoiceMobile>()) }
+    var installedLoras by remember { mutableStateOf(emptyList<LoraInfoMobile>()) }
+    var loraTriggersInput by remember { mutableStateOf("") }
+    var engineActionBusy by remember { mutableStateOf<String?>(null) }
     var showDirectorBar by remember { mutableStateOf(false) }
     var directorNoteInput by remember { mutableStateOf("") }
 
-    var messages by remember { mutableStateOf(emptyList<ChatMessageItem>()) }
-    var streamingReply by remember { mutableStateOf<String?>(null) }
+    // Process-scoped live state (survives backgrounding, screen lock, and Activity recreation)
+    val messagesByConv by SanctuarySessionStore.messagesByConv.collectAsState()
+    val streamingByConv by SanctuarySessionStore.streamingByConv.collectAsState()
+    val sendingConvs by SanctuarySessionStore.sendingConvs.collectAsState()
+    val activeTasks by SanctuarySessionStore.activeTasks.collectAsState()
+    val pendingDeepLink by SanctuarySessionStore.pendingDeepLink.collectAsState()
+
+    val messages = messagesByConv[activeConversationId].orEmpty()
+    val streamingReply = streamingByConv[activeConversationId]
+    val isSending = sendingConvs.contains(activeConversationId)
+    val isGeneratingFantasy = activeTasks.keys.any { it.startsWith("forge_") }
+
     var textInput by remember { mutableStateOf("") }
-    var isSending by remember { mutableStateOf(false) }
     var editingMessage by remember { mutableStateOf<ChatMessageItem?>(null) }
     var confirmResetOpen by remember { mutableStateOf(false) }
     var isGiftSheetOpen by remember { mutableStateOf(false) }
@@ -157,6 +200,7 @@ fun SanctuaryMainScreen() {
 
     val fallbackTts = remember { TextToSpeechHelper(context) }
     val audioHelper = remember { AudioPlayerHelper(context, fallbackTts) }
+    val voiceState by audioHelper.playbackState.collectAsState()
     DisposableEffect(Unit) {
         SanctuaryNetwork.onVaultLockedCallback = { vaultLocked = true }
         onDispose {
@@ -173,21 +217,48 @@ fun SanctuaryMainScreen() {
         }
     }
 
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* User choice respected; foreground transfer still works regardless */ }
+
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted && !prefs.getBoolean("asked_notif_perm", false)) {
+                prefs.edit().putBoolean("asked_notif_perm", true).apply()
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    LaunchedEffect(activeCard.id, activeCard.loraTriggers) {
+        loraTriggersInput = activeCard.loraTriggers ?: ""
+    }
+
     suspend fun refreshCardData(card: CharacterCardMobile, preserveConvId: String? = null) {
         val convId = preserveConvId?.takeIf { it.isNotBlank() } ?: "session_${card.id}"
         activeConversationId = convId
         val history = SanctuaryNetwork.fetchChatHistory(convId)
-        messages = if (history.isNotEmpty()) {
+        val resolved = if (history.isNotEmpty()) {
             history
         } else if (card.firstMsg.isNotBlank()) {
             listOf(ChatMessageItem(role = "assistant", content = card.firstMsg))
         } else {
             listOf(ChatMessageItem(role = "assistant", content = "Hey! I'm right here with you. ❤️"))
         }
+        if (!SanctuarySessionStore.isSending(convId)) {
+            SanctuarySessionStore.setConversationMessages(convId, resolved)
+        }
+        SanctuarySessionStore.reattachIfInflight(context, card, convId)
         cardThreads = SanctuaryNetwork.fetchThreads(card.id)
         SanctuaryNetwork.fetchRoleplayState(card.id)?.let { rpState = it }
         val voices = SanctuaryNetwork.fetchVoices()
         if (voices.isNotEmpty()) availableVoices = voices
+        val loras = SanctuaryNetwork.fetchLoras()
+        if (loras.isNotEmpty()) installedLoras = loras
         galleryItems = SanctuaryNetwork.fetchGallery(card.id)
         diaryEntries = SanctuaryNetwork.fetchDiaryEntries(card.id)
         SanctuaryNetwork.fetchPartnerStatus(card.id)?.let { partnerStatus = it }
@@ -213,80 +284,68 @@ fun SanctuaryMainScreen() {
         refreshCardData(activeCard)
     }
 
-    fun watchAsyncSceneRender(jobId: String, targetMsgId: Int?, targetCardId: String, targetConvId: String) {
-        coroutineScope.launch {
-            repeat(80) {
-                delay(850)
-                val job = SanctuaryNetwork.pollRenderJob(jobId) ?: return@repeat
-                if (job.status == "completed" && !job.imageUrl.isNullOrBlank()) {
-                    messages = messages.map { m ->
-                        if ((targetMsgId != null && m.id == targetMsgId) || m.renderJobId == jobId) {
-                            m.copy(imageUrl = job.imageUrl, renderJobId = null)
-                        } else m
-                    }
-                    galleryItems = SanctuaryNetwork.fetchGallery(targetCardId)
-                    showBanner("🎨 Scene rendered & synced to Moments!")
-                    return@launch
-                } else if (job.status == "failed") {
-                    messages = messages.map { m ->
-                        if (m.renderJobId == jobId) m.copy(renderJobId = null) else m
-                    }
-                    return@launch
-                }
-            }
-            val refreshed = SanctuaryNetwork.fetchChatHistory(targetConvId)
-            if (refreshed.isNotEmpty() && activeConversationId == targetConvId) messages = refreshed
-        }
-    }
-
     fun sendChatMessage(rawText: String, autoSpeakReply: Boolean = false) {
         val userText = rawText.trim()
         if (userText.isEmpty() || isSending) return
         val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
         val oocNote = directorNoteInput.trim().takeIf { it.isNotEmpty() }
         if (oocNote != null) directorNoteInput = ""
-
-        messages = messages + ChatMessageItem(role = "user", content = userText)
         textInput = ""
-        isSending = true
-        streamingReply = ""
 
-        coroutineScope.launch {
-            val res = SanctuaryNetwork.streamMessage(
-                message = userText,
-                cardId = activeCard.id,
-                conversationId = convId,
-                directorNote = oocNote,
-                writingStyle = rpState.writingStyle,
-                onToken = { partial -> streamingReply = partial }
-            )
-            streamingReply = null
-            messages = messages + ChatMessageItem(
-                id = res.messageId,
-                role = "assistant",
-                content = res.reply,
-                imageUrl = res.selfieUrl,
-                swipes = res.swipes,
-                activeSwipeIndex = res.activeSwipeIndex,
-                renderJobId = res.renderJobId
-            )
-            isSending = false
-            if (!res.renderJobId.isNullOrBlank()) {
-                watchAsyncSceneRender(res.renderJobId, res.messageId, activeCard.id, convId)
-            } else if (res.selfieUrl != null) {
-                galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+        SanctuarySessionStore.sendMessage(
+            context = context,
+            card = activeCard,
+            convId = convId,
+            rawText = userText,
+            directorNote = oocNote,
+            writingStyle = rpState.writingStyle,
+            autoSpeakReply = autoSpeakReply
+        )
+    }
+
+    // Receive completion events from process-scoped background tasks
+    LaunchedEffect(Unit) {
+        SanctuarySessionStore.events.collect { evt ->
+            if (!evt.banner.isNullOrBlank()) showBanner(evt.banner)
+            if (evt.refreshCards) {
+                val loaded = SanctuaryNetwork.fetchCards()
+                if (loaded.isNotEmpty()) {
+                    cards = loaded
+                    if (evt.createdCard != null) {
+                        activeCard = loaded.find { it.id == evt.createdCard.id } ?: evt.createdCard
+                        selectedTab = MobileTab.CHAT
+                    } else {
+                        loaded.find { it.id == activeCard.id }?.let { activeCard = it }
+                    }
+                }
             }
-            if (autoSpeakReply && !isCallMuted) {
-                audioHelper.playNeuralVoice(res.reply, activeCard.id, activeCard.voiceModel)
+            if (evt.cardId == activeCard.id) {
+                if (evt.refreshGallery) {
+                    galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
+                }
+                SanctuaryNetwork.fetchRoleplayState(activeCard.id)?.let { rpState = it }
+                cardThreads = SanctuaryNetwork.fetchThreads(activeCard.id)
+                if (evt.autoSpeak && !isCallMuted && !evt.replyText.isNullOrBlank()) {
+                    audioHelper.playNeuralVoiceAsync(
+                        text = evt.replyText,
+                        cardId = evt.cardId,
+                        voiceModel = evt.voiceModel ?: activeCard.voiceModel,
+                        messageKey = "call_${System.currentTimeMillis()}"
+                    )
+                }
             }
-            val synced = SanctuaryNetwork.fetchChatHistory(convId)
-            if (synced.isNotEmpty()) {
-                messages = if (!res.renderJobId.isNullOrBlank()) {
-                    synced.map { m -> if (m.id == res.messageId && m.imageUrl == null) m.copy(renderJobId = res.renderJobId) else m }
-                } else synced
-            }
-            SanctuaryNetwork.fetchRoleplayState(activeCard.id)?.let { rpState = it }
-            cardThreads = SanctuaryNetwork.fetchThreads(activeCard.id)
+        }
+    }
+
+    // Handle tapping a background "Reply Ready" or "Scene Ready" notification
+    LaunchedEffect(pendingDeepLink, cards) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        val targetCard = cards.find { it.id == link.first }
+        if (targetCard != null) {
+            SanctuarySessionStore.consumeDeepLink()
+            activeCard = targetCard
+            selectedTab = MobileTab.CHAT
+            refreshCardData(targetCard, link.second)
         }
     }
 
@@ -299,11 +358,42 @@ fun SanctuaryMainScreen() {
                     sendChatMessage(spokenText, autoSpeakReply = (selectedTab == MobileTab.CALL))
                 }
             },
-            onError = {
+            onError = { errMsg ->
                 isListening = false
-                showBanner("Voice recognition standby")
+                showBanner(errMsg.ifBlank { "Voice recognition standby" })
             }
         )
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            isListening = true
+            showBanner("🎙️ Listening…")
+            sttHelper.startListening()
+        } else {
+            showBanner("Microphone permission is needed for voice input")
+        }
+    }
+
+    fun toggleVoiceRecognition() {
+        if (isListening) {
+            sttHelper.stopListening()
+            isListening = false
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            isListening = true
+            showBanner("🎙️ Listening…")
+            sttHelper.startListening()
+        } else {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     LaunchedEffect(selectedTab) {
@@ -331,9 +421,13 @@ fun SanctuaryMainScreen() {
         if (vaultLocked) return@LaunchedEffect
         when (selectedTab) {
             MobileTab.CHAT -> {
+                val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                SanctuarySessionStore.reattachIfInflight(context, activeCard, convId)
                 if (!isSending) {
-                    val synced = SanctuaryNetwork.fetchChatHistory(activeConversationId.ifBlank { "session_${activeCard.id}" })
-                    if (synced.isNotEmpty() && synced != messages) messages = synced
+                    val synced = SanctuaryNetwork.fetchChatHistory(convId)
+                    if (synced.isNotEmpty() && synced != messages) {
+                        SanctuarySessionStore.setConversationMessages(convId, synced)
+                    }
                 }
             }
             MobileTab.MOMENTS -> {
@@ -348,6 +442,8 @@ fun SanctuaryMainScreen() {
                 SanctuaryNetwork.fetchPartnerStatus(activeCard.id)?.let { partnerStatus = it }
                 SanctuaryNetwork.fetchRoleplayState(activeCard.id)?.let { rpState = it }
                 hmbMemories = SanctuaryNetwork.fetchMemories(activeCard.id)
+                val loras = SanctuaryNetwork.fetchLoras()
+                if (loras.isNotEmpty()) installedLoras = loras
                 serverHealth = SanctuaryNetwork.fetchHealth()
             }
             MobileTab.CALL -> Unit
@@ -366,7 +462,7 @@ fun SanctuaryMainScreen() {
                     val updated = SanctuaryNetwork.fetchChatHistory(convId)
                     val hasPendingRender = messages.any { !it.renderJobId.isNullOrBlank() }
                     if (updated.isNotEmpty() && !hasPendingRender && updated != messages) {
-                        messages = updated
+                        SanctuarySessionStore.setConversationMessages(convId, updated)
                         galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
                     }
                 }
@@ -401,12 +497,16 @@ fun SanctuaryMainScreen() {
                         },
                         title = {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.clickable { isDrawerOpen = true }
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                SanctuaryAvatar(card = activeCard, size = 34.dp, fontSize = 13)
+                                SanctuaryAvatar(
+                                    card = activeCard,
+                                    size = 34.dp,
+                                    fontSize = 13,
+                                    onAvatarZoom = { url, cap -> selectedImageForViewer = Pair(url, cap) }
+                                )
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Column {
+                                Column(modifier = Modifier.clickable { isDrawerOpen = true }) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(
                                             activeCard.name,
@@ -517,6 +617,38 @@ fun SanctuaryMainScreen() {
                             .widthIn(max = 840.dp)
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
+                        if (activeTasks.isNotEmpty()) {
+                            val topTask = activeTasks.values.lastOrNull()
+                            if (topTask != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xCC161E34),
+                                    border = BorderStroke(1.dp, Color(0x668B5CF6)),
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = Color(0xFF34D399),
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Text(
+                                            text = "${topTask.title} · Safe to leave app",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFC4B5FD),
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (statusBanner.isNotBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -568,20 +700,9 @@ fun SanctuaryMainScreen() {
                                                     onClick = {
                                                         val concept = fantasyConceptInput.trim()
                                                         if (concept.isNotEmpty() && !isGeneratingFantasy) {
-                                                            isGeneratingFantasy = true
-                                                            coroutineScope.launch {
-                                                                val (created, loreCnt, err) = SanctuaryNetwork.generateFantasy(concept, forgeRpMode, true)
-                                                                isGeneratingFantasy = false
-                                                                if (created != null) {
-                                                                    fantasyConceptInput = ""
-                                                                    cards = SanctuaryNetwork.fetchCards()
-                                                                    activeCard = created
-                                                                    selectedTab = MobileTab.CHAT
-                                                                    showBanner("✨ Forged ${created.name} ($loreCnt lorebooks)!")
-                                                                } else {
-                                                                    showBanner(err ?: "Could not forge companion")
-                                                                }
-                                                            }
+                                                            fantasyConceptInput = ""
+                                                            showBanner("✨ Forging fantasy companion in background…")
+                                                            SanctuarySessionStore.generateFantasy(context, concept, forgeRpMode)
                                                         }
                                                     },
                                                     enabled = !isGeneratingFantasy && fantasyConceptInput.isNotBlank(),
@@ -691,10 +812,27 @@ fun SanctuaryMainScreen() {
                                             ) {
                                                 Column(modifier = Modifier.padding(14.dp)) {
                                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        SanctuaryAvatar(card = card, size = 48.dp, fontSize = 18)
+                                                        SanctuaryAvatar(
+                                                            card = card,
+                                                            size = 48.dp,
+                                                            fontSize = 18,
+                                                            onAvatarZoom = { url, cap -> selectedImageForViewer = Pair(url, cap) }
+                                                        )
                                                         Spacer(modifier = Modifier.width(12.dp))
                                                         Column(modifier = Modifier.weight(1f)) {
-                                                            Text(card.name, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                Text(card.name, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                                                                if (card.hasActiveChat) {
+                                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(999.dp),
+                                                                        color = Color(0x44EC4899),
+                                                                        border = BorderStroke(1.dp, Color(0x88EC4899))
+                                                                    ) {
+                                                                        Text("💬 Active · ${card.userMessageCount}", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFBCFE8), modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                                                                    }
+                                                                }
+                                                            }
                                                             Text(card.tagline, fontSize = 12.sp, color = Color(0xFF94A3B8), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                             Spacer(modifier = Modifier.height(4.dp))
                                                             Surface(
@@ -816,21 +954,11 @@ fun SanctuaryMainScreen() {
                                                 border = BorderStroke(1.dp, Color(0x6610B981)),
                                                 modifier = Modifier.clickable {
                                                     if (!isSending) {
-                                                        isSending = true
                                                         showBanner("▶ Continuing narration…")
-                                                        coroutineScope.launch {
-                                                            val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
-                                                            val ooc = directorNoteInput.trim().takeIf { it.isNotEmpty() }
-                                                            if (ooc != null) directorNoteInput = ""
-                                                            val ok = SanctuaryNetwork.continueNarration(activeCard.id, convId, ooc, rpState.writingStyle)
-                                                            if (ok) {
-                                                                val synced = SanctuaryNetwork.fetchChatHistory(convId)
-                                                                if (synced.isNotEmpty()) messages = synced
-                                                            } else {
-                                                                showBanner("Could not continue narration")
-                                                            }
-                                                            isSending = false
-                                                        }
+                                                        val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                                                        val ooc = directorNoteInput.trim().takeIf { it.isNotEmpty() }
+                                                        if (ooc != null) directorNoteInput = ""
+                                                        SanctuarySessionStore.continueNarration(context, activeCard, convId, ooc, rpState.writingStyle)
                                                     }
                                                 }
                                             ) {
@@ -853,16 +981,9 @@ fun SanctuaryMainScreen() {
                                                 color = Color(0x338B5CF6),
                                                 border = BorderStroke(1.dp, Color(0x668B5CF6)),
                                                 modifier = Modifier.clickable {
-                                                    showBanner("📷 Generating local selfie…")
-                                                    coroutineScope.launch {
-                                                        val (msg, url) = SanctuaryNetwork.requestSelfie("", rpState.location.ifBlank { activeSceneStage }, activeCard.id)
-                                                        if (url != null) {
-                                                            refreshCardData(activeCard, activeConversationId)
-                                                            showBanner("✨ Selfie saved to Chat & Moments!")
-                                                        } else {
-                                                            showBanner(msg)
-                                                        }
-                                                    }
+                                                    showBanner("📷 Generating local selfie in background…")
+                                                    val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                                                    SanctuarySessionStore.requestSelfie(context, activeCard, convId, "", rpState.location.ifBlank { activeSceneStage })
                                                 }
                                             ) {
                                                 Text("📷 Selfie", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
@@ -888,35 +1009,34 @@ fun SanctuaryMainScreen() {
                                     ) {
                                         itemsIndexed(messages) { idx, msg ->
                                             val isLastAssistant = idx == messages.lastIndex && msg.role == "assistant"
+                                            val msgVoiceKey = "${activeConversationId}_${msg.id ?: idx}"
+                                            val isThisLoading = voiceState.isLoading && voiceState.activeKey == msgVoiceKey
+                                            val isThisPlaying = voiceState.isPlaying && voiceState.activeKey == msgVoiceKey
                                             ChatBubble(
                                                 msg = msg,
                                                 partnerName = activeCard.name,
                                                 isLastAssistant = isLastAssistant,
+                                                isVoiceLoading = isThisLoading,
+                                                isVoicePlaying = isThisPlaying,
                                                 onImageClick = { url, cap -> selectedImageForViewer = Pair(url, cap) },
                                                 onPlayVoice = { text ->
-                                                    if (audioHelper.isPlaying()) audioHelper.stop()
-                                                    else coroutineScope.launch { audioHelper.playNeuralVoice(text, activeCard.id, activeCard.voiceModel) }
+                                                    audioHelper.toggleNeuralVoice(msgVoiceKey, text, activeCard.id, activeCard.voiceModel)
                                                 },
                                                 onRegenerate = {
                                                     if (!isSending) {
-                                                        isSending = true
                                                         showBanner("↻ Generating new swipe take…")
-                                                        coroutineScope.launch {
-                                                            val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
-                                                            val ooc = directorNoteInput.trim().takeIf { it.isNotEmpty() }
-                                                            if (ooc != null) directorNoteInput = ""
-                                                            SanctuaryNetwork.regenerateLastReply(activeCard.id, convId, ooc, rpState.writingStyle)
-                                                            val synced = SanctuaryNetwork.fetchChatHistory(convId)
-                                                            if (synced.isNotEmpty()) messages = synced
-                                                            isSending = false
-                                                        }
+                                                        val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                                                        val ooc = directorNoteInput.trim().takeIf { it.isNotEmpty() }
+                                                        if (ooc != null) directorNoteInput = ""
+                                                        SanctuarySessionStore.regenerateLastReply(context, activeCard, convId, ooc, rpState.writingStyle)
                                                     }
                                                 },
                                                 onSwipe = { msgId, targetIdx ->
                                                     coroutineScope.launch {
+                                                        val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
                                                         if (SanctuaryNetwork.selectSwipe(msgId, targetIdx)) {
-                                                            val synced = SanctuaryNetwork.fetchChatHistory(activeConversationId.ifBlank { "session_${activeCard.id}" })
-                                                            if (synced.isNotEmpty()) messages = synced
+                                                            val synced = SanctuaryNetwork.fetchChatHistory(convId)
+                                                            if (synced.isNotEmpty()) SanctuarySessionStore.setConversationMessages(convId, synced)
                                                         }
                                                     }
                                                 },
@@ -935,8 +1055,9 @@ fun SanctuaryMainScreen() {
                                                 onDelete = { target ->
                                                     val id = target.id ?: return@ChatBubble
                                                     coroutineScope.launch {
+                                                        val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
                                                         if (SanctuaryNetwork.deleteMessage(id)) {
-                                                            messages = messages.filterNot { it.id == id }
+                                                            SanctuarySessionStore.updateConversationMessages(convId) { list -> list.filterNot { it.id == id } }
                                                             showBanner("Message removed")
                                                         }
                                                     }
@@ -949,7 +1070,7 @@ fun SanctuaryMainScreen() {
                                                 ChatBubble(
                                                     msg = ChatMessageItem(
                                                         role = "assistant",
-                                                        content = streamingReply!!.ifBlank { "*thinking privately on your hardware…*" }
+                                                        content = streamingReply.ifBlank { "*thinking privately on your hardware…*" }
                                                     ),
                                                     partnerName = activeCard.name,
                                                     isStreaming = true
@@ -1030,16 +1151,7 @@ fun SanctuaryMainScreen() {
                                                 Text("🎁", fontSize = 17.sp)
                                             }
                                             IconButton(
-                                                onClick = {
-                                                    if (isListening) {
-                                                        sttHelper.stopListening()
-                                                        isListening = false
-                                                    } else {
-                                                        isListening = true
-                                                        showBanner("🎙️ Listening…")
-                                                        sttHelper.startListening()
-                                                    }
-                                                },
+                                                onClick = { toggleVoiceRecognition() },
                                                 modifier = Modifier.size(38.dp)
                                             ) {
                                                 Text(if (isListening) "🔴" else "🎙️", fontSize = 17.sp)
@@ -1115,7 +1227,12 @@ fun SanctuaryMainScreen() {
                                         Box(
                                             modifier = Modifier.size(156.dp).scale(pulseScale).clip(CircleShape).background(Color(0x33EC4899))
                                         )
-                                        SanctuaryAvatar(card = activeCard, size = 114.dp, fontSize = 40)
+                                        SanctuaryAvatar(
+                                            card = activeCard,
+                                            size = 114.dp,
+                                            fontSize = 40,
+                                            onAvatarZoom = { url, cap -> selectedImageForViewer = Pair(url, cap) }
+                                        )
                                     }
 
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1157,15 +1274,7 @@ fun SanctuaryMainScreen() {
                                             Text(if (isCallMuted) "🔇" else "🔊", fontSize = 21.sp)
                                         }
                                         IconButton(
-                                            onClick = {
-                                                if (isListening) {
-                                                    sttHelper.stopListening()
-                                                    isListening = false
-                                                } else {
-                                                    isListening = true
-                                                    sttHelper.startListening()
-                                                }
-                                            },
+                                            onClick = { toggleVoiceRecognition() },
                                             modifier = Modifier.size(70.dp).clip(CircleShape).background(if (isListening) Color(0xFFEC4899) else Color(0xFF8B5CF6))
                                         ) {
                                             Text(if (isListening) "🔴" else "🗣️", fontSize = 26.sp)
@@ -1220,14 +1329,9 @@ fun SanctuaryMainScreen() {
                                                     Spacer(modifier = Modifier.height(10.dp))
                                                     Button(
                                                         onClick = {
-                                                            showBanner("📷 Generating local selfie…")
-                                                            coroutineScope.launch {
-                                                                val (_, url) = SanctuaryNetwork.requestSelfie("", activeSceneStage, activeCard.id)
-                                                                if (url != null) {
-                                                                    galleryItems = SanctuaryNetwork.fetchGallery(activeCard.id)
-                                                                    showBanner("✨ Selfie saved!")
-                                                                }
-                                                            }
+                                                            showBanner("📷 Generating local selfie in background…")
+                                                            val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
+                                                            SanctuarySessionStore.requestSelfie(context, activeCard, convId, "", activeSceneStage)
                                                         },
                                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
                                                     ) {
@@ -1327,7 +1431,12 @@ fun SanctuaryMainScreen() {
                                                     modifier = Modifier.fillMaxWidth()
                                                 ) {
                                                     Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                        SanctuaryAvatar(card = activeCard, size = 50.dp, fontSize = 19)
+                                                        SanctuaryAvatar(
+                                                            card = activeCard,
+                                                            size = 50.dp,
+                                                            fontSize = 19,
+                                                            onAvatarZoom = { url, cap -> selectedImageForViewer = Pair(url, cap) }
+                                                        )
                                                         Spacer(modifier = Modifier.width(12.dp))
                                                         Column {
                                                             Text(activeCard.name, fontWeight = FontWeight.ExtraBold, color = Color.White, fontSize = 16.sp)
@@ -1516,15 +1625,143 @@ fun SanctuaryMainScreen() {
                                                             modifier = Modifier.clickable {
                                                                 val updated = activeCard.copy(voiceModel = vid)
                                                                 activeCard = updated
+                                                                cards = cards.map { if (it.id == updated.id) updated else it }
                                                                 coroutineScope.launch {
                                                                     SanctuaryNetwork.saveCard(updated)
-                                                                    audioHelper.playNeuralVoice("Hey, it's ${updated.name}, speaking offline from Sanctuary.", updated.id, vid)
+                                                                    audioHelper.playNeuralVoiceAsync(
+                                                                        text = "Hey, it's ${updated.name}, speaking offline from Sanctuary.",
+                                                                        cardId = updated.id,
+                                                                        voiceModel = vid,
+                                                                        messageKey = "preview_${updated.id}_$vid"
+                                                                    )
                                                                     showBanner("🎙️ Voice set to $vlabel")
                                                                 }
                                                             }
                                                         ) {
                                                             Text("🔊 $vlabel", fontSize = 12.sp, color = Color.White, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                                                         }
+                                                    }
+                                                }
+
+                                                // 🎨 Dual-LoRA & Diffusion Trigger Controls
+                                                Surface(
+                                                    shape = RoundedCornerShape(15.dp),
+                                                    color = Color(0xD9131825),
+                                                    border = BorderStroke(1.dp, Color(0x448B5CF6)),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Text("🎨 LoRA Style & Triggers (${activeCard.name})", fontWeight = FontWeight.Bold, color = Color(0xFFC084FC), fontSize = 14.sp)
+                                                        val compatLoras = installedLoras.filter { it.compatible }
+                                                        val loraChoices = listOf<LoraInfoMobile?>(null) + (if (compatLoras.isNotEmpty()) compatLoras else installedLoras)
+
+                                                        Text("Primary LoRA (${activeCard.loraModel ?: "None"}) · ${String.format("%.2f", activeCard.loraWeight)}", fontSize = 12.sp, color = Color(0xFFE2E8F0))
+                                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            items(loraChoices) { item ->
+                                                                val sel = (item == null && activeCard.loraModel.isNullOrBlank()) ||
+                                                                    (item != null && item.fileName.equals(activeCard.loraModel, ignoreCase = true))
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(10.dp),
+                                                                    color = if (sel) Color(0xFF8B5CF6) else Color(0x441E2436),
+                                                                    border = BorderStroke(1.dp, if (sel) Color(0xFFEC4899) else Color(0x26FFFFFF)),
+                                                                    modifier = Modifier.clickable {
+                                                                        val nextTrig = if (item != null && loraTriggersInput.isBlank() && item.suggestedTriggerWords.isNotBlank()) item.suggestedTriggerWords else loraTriggersInput
+                                                                        loraTriggersInput = nextTrig
+                                                                        activeCard = activeCard.copy(
+                                                                            loraModel = item?.fileName,
+                                                                            loraWeight = item?.defaultWeight ?: activeCard.loraWeight,
+                                                                            loraTriggers = nextTrig.ifBlank { null }
+                                                                        )
+                                                                    }
+                                                                ) {
+                                                                    Text(item?.name ?: "None", fontSize = 11.sp, color = Color.White, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                                                                }
+                                                            }
+                                                        }
+                                                        if (!activeCard.loraModel.isNullOrBlank()) {
+                                                            Slider(
+                                                                value = activeCard.loraWeight.coerceIn(0.1f, 1.5f),
+                                                                onValueChange = { v -> activeCard = activeCard.copy(loraWeight = (v * 20f).roundToInt() / 20f) },
+                                                                valueRange = 0.1f..1.5f,
+                                                                colors = SliderDefaults.colors(thumbColor = Color(0xFFEC4899), activeTrackColor = Color(0xFF8B5CF6))
+                                                            )
+                                                        }
+
+                                                        Text("Secondary LoRA (${activeCard.secondaryLoraModel ?: "None"}) · ${String.format("%.2f", activeCard.secondaryLoraWeight)}", fontSize = 12.sp, color = Color(0xFFE2E8F0))
+                                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                            items(loraChoices) { item ->
+                                                                val sel = (item == null && activeCard.secondaryLoraModel.isNullOrBlank()) ||
+                                                                    (item != null && item.fileName.equals(activeCard.secondaryLoraModel, ignoreCase = true))
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(10.dp),
+                                                                    color = if (sel) Color(0xFFEC4899) else Color(0x441E2436),
+                                                                    border = BorderStroke(1.dp, if (sel) Color(0xFFF9A8D4) else Color(0x26FFFFFF)),
+                                                                    modifier = Modifier.clickable {
+                                                                        activeCard = activeCard.copy(
+                                                                            secondaryLoraModel = item?.fileName,
+                                                                            secondaryLoraWeight = item?.defaultWeight ?: activeCard.secondaryLoraWeight
+                                                                        )
+                                                                    }
+                                                                ) {
+                                                                    Text(item?.name ?: "None", fontSize = 11.sp, color = Color.White, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                                                                }
+                                                            }
+                                                        }
+                                                        if (!activeCard.secondaryLoraModel.isNullOrBlank()) {
+                                                            Slider(
+                                                                value = activeCard.secondaryLoraWeight.coerceIn(0.1f, 1.5f),
+                                                                onValueChange = { v -> activeCard = activeCard.copy(secondaryLoraWeight = (v * 20f).roundToInt() / 20f) },
+                                                                valueRange = 0.1f..1.5f,
+                                                                colors = SliderDefaults.colors(thumbColor = Color(0xFF8B5CF6), activeTrackColor = Color(0xFFEC4899))
+                                                            )
+                                                        }
+
+                                                        OutlinedTextField(
+                                                            value = loraTriggersInput,
+                                                            onValueChange = {
+                                                                loraTriggersInput = it
+                                                                activeCard = activeCard.copy(loraTriggers = it.trim().ifBlank { null })
+                                                            },
+                                                            placeholder = { Text("LoRA trigger words (comma separated)…", fontSize = 12.sp, color = Color(0xFF64748B)) },
+                                                            singleLine = true,
+                                                            colors = OutlinedTextFieldDefaults.colors(
+                                                                focusedBorderColor = Color(0xFF8B5CF6),
+                                                                unfocusedBorderColor = Color(0x28FFFFFF),
+                                                                focusedTextColor = Color.White,
+                                                                unfocusedTextColor = Color.White
+                                                            ),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        )
+
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text("Auto-Match Context LoRAs", fontSize = 12.5.sp, color = Color(0xFFCBD5E1))
+                                                            Switch(
+                                                                checked = activeCard.autoMatchLoras,
+                                                                onCheckedChange = { activeCard = activeCard.copy(autoMatchLoras = it) }
+                                                            )
+                                                        }
+
+                                                        Button(
+                                                            onClick = {
+                                                                val updated = activeCard.copy(loraTriggers = loraTriggersInput.trim().ifBlank { null })
+                                                                activeCard = updated
+                                                                cards = cards.map { if (it.id == updated.id) updated else it }
+                                                                coroutineScope.launch {
+                                                                    if (SanctuaryNetwork.saveCard(updated)) {
+                                                                        showBanner("🎨 Saved LoRA config for ${updated.name}!")
+                                                                    } else {
+                                                                        showBanner("Could not save LoRA config")
+                                                                    }
+                                                                }
+                                                            },
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            shape = RoundedCornerShape(12.dp),
+                                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                                                        ) { Text("💾 Save LoRA Config", fontWeight = FontWeight.Bold) }
                                                     }
                                                 }
 
@@ -1678,6 +1915,76 @@ fun SanctuaryMainScreen() {
 
                                                 profileField("Your Name", userProfile.userName) { userProfile = userProfile.copy(userName = it) }
                                                 profileField("Nickname / Pet Name", userProfile.userNickname) { userProfile = userProfile.copy(userNickname = it) }
+
+                                                val genderPresets = listOf("Male", "Female", "Non-Binary", "Transgender Woman", "Transgender Man", "Genderfluid", "Agender", "Prefer not to say")
+                                                val defaultPronounsForGender = mapOf(
+                                                    "Male" to "he/him",
+                                                    "Transgender Man" to "he/him",
+                                                    "Female" to "she/her",
+                                                    "Transgender Woman" to "she/her",
+                                                    "Non-Binary" to "they/them",
+                                                    "Genderfluid" to "they/them",
+                                                    "Agender" to "they/them"
+                                                )
+                                                Text("Your Gender", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFC084FC))
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                    items(genderPresets) { preset ->
+                                                        val selected = userProfile.gender.equals(preset, ignoreCase = true)
+                                                        Surface(
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (selected) Color(0x558B5CF6) else Color(0xCC131825),
+                                                            border = BorderStroke(1.dp, if (selected) Color(0xFFC084FC) else Color(0x28FFFFFF)),
+                                                            modifier = Modifier.clickable {
+                                                                val nextGender = if (selected) "" else preset
+                                                                val curP = userProfile.pronouns.trim().lowercase()
+                                                                val suggested = defaultPronounsForGender[nextGender]
+                                                                val nextPronouns = if (suggested != null && (curP.isEmpty() || curP == "he/him" || curP == "she/her" || curP == "they/them")) {
+                                                                    suggested
+                                                                } else if (nextGender.isEmpty() && (curP == "he/him" || curP == "she/her" || curP == "they/them")) {
+                                                                    ""
+                                                                } else {
+                                                                    userProfile.pronouns
+                                                                }
+                                                                userProfile = userProfile.copy(gender = nextGender, pronouns = nextPronouns)
+                                                            }
+                                                        ) {
+                                                            Text(
+                                                                preset,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                                color = if (selected) Color.White else Color(0xFFCBD5E1),
+                                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                profileField("Gender (or custom)", userProfile.gender) { userProfile = userProfile.copy(gender = it) }
+
+                                                val pronounPresets = listOf("he/him", "she/her", "they/them", "he/they", "she/they", "any pronouns")
+                                                Text("Your Pronouns", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFC084FC))
+                                                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                    items(pronounPresets) { preset ->
+                                                        val selected = userProfile.pronouns.equals(preset, ignoreCase = true)
+                                                        Surface(
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            color = if (selected) Color(0x558B5CF6) else Color(0xCC131825),
+                                                            border = BorderStroke(1.dp, if (selected) Color(0xFFC084FC) else Color(0x28FFFFFF)),
+                                                            modifier = Modifier.clickable {
+                                                                userProfile = userProfile.copy(pronouns = if (selected) "" else preset)
+                                                            }
+                                                        ) {
+                                                            Text(
+                                                                preset,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                                color = if (selected) Color.White else Color(0xFFCBD5E1),
+                                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                profileField("Pronouns (e.g. he/him, she/her, they/them)", userProfile.pronouns) { userProfile = userProfile.copy(pronouns = it) }
+
                                                 profileField("Hobbies & Interests", userProfile.hobbies) { userProfile = userProfile.copy(hobbies = it) }
                                                 profileField("Favorite Foods & Drinks", userProfile.favoriteFoods) { userProfile = userProfile.copy(favoriteFoods = it) }
                                                 profileField("Love Language", userProfile.loveLanguage) { userProfile = userProfile.copy(loveLanguage = it) }
@@ -1747,11 +2054,76 @@ fun SanctuaryMainScreen() {
                                                 }
 
                                                 Surface(shape = RoundedCornerShape(15.dp), color = Color(0xD9131825), border = BorderStroke(1.dp, Color(0x3310B981)), modifier = Modifier.fillMaxWidth()) {
-                                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        Text("🏛️ Live Engine Telemetry", fontWeight = FontWeight.Bold, color = Color(0xFF34D399), fontSize = 13.5.sp)
-                                                        Text("LLM: ${if (serverHealth.llmHealthy) "🟢 ${serverHealth.llmEngine} (${serverHealth.llmModel})" else "🟡 Standby"}", fontSize = 12.sp, color = Color(0xFFE2E8F0))
-                                                        Text("Diffusion: ${if (serverHealth.diffusionAvailable) "🟢 ${serverHealth.diffusionEngine}" else "🟡 Standby"}", fontSize = 12.sp, color = Color(0xFFE2E8F0))
-                                                        Text("Voice TTS: 🔇 Zero-Cloud (${serverHealth.voiceEngine})", fontSize = 12.sp, color = Color(0xFFE2E8F0))
+                                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                                        Text("🏛️ Live Engine Telemetry & Control", fontWeight = FontWeight.Bold, color = Color(0xFF34D399), fontSize = 13.5.sp)
+
+                                                        @Composable
+                                                        fun EngineControlRow(
+                                                            label: String,
+                                                            engineKey: String,
+                                                            canStart: Boolean,
+                                                            managed: Boolean
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.fillMaxWidth(),
+                                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Text(label, fontSize = 12.sp, color = Color(0xFFE2E8F0), modifier = Modifier.weight(1f))
+                                                                if (canStart) {
+                                                                    Button(
+                                                                        onClick = {
+                                                                            engineActionBusy = engineKey
+                                                                            coroutineScope.launch {
+                                                                                val (_, msg) = SanctuaryNetwork.startLocalEngine(engineKey)
+                                                                                serverHealth = SanctuaryNetwork.fetchHealth()
+                                                                                engineActionBusy = null
+                                                                                showBanner(msg)
+                                                                            }
+                                                                        },
+                                                                        enabled = engineActionBusy == null,
+                                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                        shape = RoundedCornerShape(9.dp),
+                                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
+                                                                    ) { Text(if (engineActionBusy == engineKey) "…" else "▶ Start", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                                                } else if (managed) {
+                                                                    OutlinedButton(
+                                                                        onClick = {
+                                                                            engineActionBusy = engineKey
+                                                                            coroutineScope.launch {
+                                                                                val (_, msg) = SanctuaryNetwork.stopLocalEngine(engineKey)
+                                                                                serverHealth = SanctuaryNetwork.fetchHealth()
+                                                                                engineActionBusy = null
+                                                                                showBanner(msg)
+                                                                            }
+                                                                        },
+                                                                        enabled = engineActionBusy == null,
+                                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                                        shape = RoundedCornerShape(9.dp),
+                                                                        border = BorderStroke(1.dp, Color(0x66EF4444))
+                                                                    ) { Text(if (engineActionBusy == engineKey) "…" else "⏹ Stop", fontSize = 11.sp, color = Color(0xFFFCA5A5)) }
+                                                                }
+                                                            }
+                                                        }
+
+                                                        EngineControlRow(
+                                                            label = "LLM: ${if (serverHealth.llmHealthy) "🟢 ${serverHealth.llmEngine} (${serverHealth.llmModel})" else "🟡 Standby"}",
+                                                            engineKey = "llm",
+                                                            canStart = serverHealth.llmCanStart,
+                                                            managed = serverHealth.llmManaged
+                                                        )
+                                                        EngineControlRow(
+                                                            label = "Diffusion: ${if (serverHealth.diffusionAvailable) "🟢 ${serverHealth.diffusionEngine}" else "🟡 Standby"}",
+                                                            engineKey = "diffusion",
+                                                            canStart = serverHealth.diffusionCanStart,
+                                                            managed = serverHealth.diffusionManaged
+                                                        )
+                                                        EngineControlRow(
+                                                            label = "Voice TTS: ${if (serverHealth.voiceIsNeural) "🟢" else "🟡"} ${serverHealth.voiceEngine}",
+                                                            engineKey = "voice",
+                                                            canStart = serverHealth.voiceCanStart,
+                                                            managed = serverHealth.voiceManaged
+                                                        )
                                                         Text("Storage: 🧠 ${serverHealth.hmbFormat} (${serverHealth.hmbRecords} rec · ${String.format("%.1f", serverHealth.hmbBytes / 1024.0)} KB)", fontSize = 12.sp, color = Color(0xFFC084FC))
                                                     }
                                                 }
@@ -1875,9 +2247,12 @@ fun SanctuaryMainScreen() {
                         val id = target.id
                         editingMessage = null
                         if (id != null) {
+                            val convId = activeConversationId.ifBlank { "session_${activeCard.id}" }
                             coroutineScope.launch {
                                 if (SanctuaryNetwork.editMessage(id, updatedText)) {
-                                    messages = messages.map { if (it.id == id) it.copy(content = updatedText) else it }
+                                    SanctuarySessionStore.updateConversationMessages(convId) { list ->
+                                        list.map { if (it.id == id) it.copy(content = updatedText) else it }
+                                    }
                                     showBanner("Message updated")
                                 }
                             }
@@ -1962,6 +2337,7 @@ fun SanctuaryMainScreen() {
                         isDrawerOpen = false
                         selectedTab = MobileTab.CHAT
                     },
+                    onAvatarZoom = { url, cap -> selectedImageForViewer = Pair(url, cap) },
                     onOpenSettings = {
                         selectedTab = MobileTab.PARTNER
                         partnerSubTab = 3

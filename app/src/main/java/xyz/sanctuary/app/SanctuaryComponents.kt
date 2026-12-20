@@ -39,25 +39,36 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 
+fun resolveAvatarUrl(card: CharacterCardMobile): String? {
+    val raw = card.avatarPath.takeIf {
+        it.isNotBlank() && it != "/images/default_avatar.png" && it != "null" && it != "undefined"
+    } ?: return null
+    return if (raw.startsWith("http://") || raw.startsWith("https://")) raw
+    else "${SanctuaryNetwork.serverBaseUrl.trimEnd('/')}/${raw.trimStart('/')}"
+}
+
 @Composable
 fun SanctuaryAvatar(
     card: CharacterCardMobile,
     size: Dp = 44.dp,
-    fontSize: Int = 17
+    fontSize: Int = 17,
+    onAvatarZoom: ((String, String) -> Unit)? = null
 ) {
     val arch = remember(card.id, card.description) { getCompanionArchetype(card) }
-    val validAvatar = card.avatarPath.takeIf {
-        it.isNotBlank() && it != "/images/default_avatar.png" && it != "null" && it != "undefined"
-    }?.let { raw ->
-        if (raw.startsWith("http://") || raw.startsWith("https://")) raw
-        else "${SanctuaryNetwork.serverBaseUrl.trimEnd('/')}/${raw.trimStart('/')}"
+    val validAvatar = resolveAvatarUrl(card)
+
+    val clickModifier = if (validAvatar != null && onAvatarZoom != null) {
+        Modifier.clickable { onAvatarZoom(validAvatar, "${card.name} — Portrait") }
+    } else {
+        Modifier
     }
 
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(Brush.linearGradient(arch.gradient)),
+            .background(Brush.linearGradient(arch.gradient))
+            .then(clickModifier),
         contentAlignment = Alignment.Center
     ) {
         if (validAvatar != null) {
@@ -148,6 +159,8 @@ fun ChatBubble(
     partnerName: String = "Partner",
     isLastAssistant: Boolean = false,
     isStreaming: Boolean = false,
+    isVoiceLoading: Boolean = false,
+    isVoicePlaying: Boolean = false,
     onImageClick: (String, String) -> Unit = { _, _ -> },
     onPlayVoice: (String) -> Unit = {},
     onRegenerate: () -> Unit = {},
@@ -249,7 +262,14 @@ fun ChatBubble(
                                         }
                                     }
                                 }
-                                MiniBubblePill("🔊", Color(0x40EC4899), Color(0x66EC4899)) { onPlayVoice(cleanContent) }
+                                val voiceLabel = when {
+                                    isVoiceLoading -> "⏳"
+                                    isVoicePlaying -> "⏹ Stop"
+                                    else -> "🔊"
+                                }
+                                val voiceBg = if (isVoicePlaying) Color(0xCCEF4444) else Color(0x40EC4899)
+                                val voiceBorder = if (isVoicePlaying) Color(0xFFFCA5A5) else Color(0x66EC4899)
+                                MiniBubblePill(voiceLabel, voiceBg, voiceBorder) { onPlayVoice(cleanContent) }
                                 if (isLastAssistant) {
                                     MiniBubblePill("↻", Color(0x28FFFFFF), Color(0x33FFFFFF)) { onRegenerate() }
                                 }
@@ -572,19 +592,24 @@ fun CompanionSlideDrawer(
     activeCard: CharacterCardMobile,
     health: ServerHealthMobile,
     onSelectCard: (CharacterCardMobile) -> Unit,
+    onAvatarZoom: (String, String) -> Unit,
     onOpenSettings: () -> Unit,
     onClose: () -> Unit
 ) {
     var search by remember { mutableStateOf("") }
     val filtered = remember(cards, search) {
         val q = search.trim().lowercase()
-        if (q.isEmpty()) cards
+        val base = if (q.isEmpty()) cards
         else cards.filter {
             it.name.lowercase().contains(q) ||
                 it.tagline.lowercase().contains(q) ||
                 it.description.lowercase().contains(q)
         }
+        val (active, rest) = base.partition { it.hasActiveChat }
+        Pair(active.sortedByDescending { it.lastChatAt ?: "" }, rest)
     }
+    val activeList = filtered.first
+    val rosterList = filtered.second
 
     Box(
         modifier = Modifier
@@ -595,7 +620,7 @@ fun CompanionSlideDrawer(
         Surface(
             modifier = Modifier
                 .fillMaxHeight()
-                .width(292.dp)
+                .width(296.dp)
                 .clickable(enabled = false) {},
             color = Color(0xFF101522),
             border = BorderStroke(1.dp, Color(0x22FFFFFF))
@@ -614,7 +639,7 @@ fun CompanionSlideDrawer(
                 ) {
                     Column {
                         Text("🏛️ Sanctuary", fontWeight = FontWeight.ExtraBold, fontSize = 19.sp, color = Color.White)
-                        Text("v2.0 Glass · ${cards.size} Companions", fontSize = 11.sp, color = Color(0xFF34D399), fontWeight = FontWeight.SemiBold)
+                        Text("v${BuildConfig.VERSION_NAME} Glass · ${cards.size} Companions", fontSize = 11.sp, color = Color(0xFF34D399), fontWeight = FontWeight.SemiBold)
                     }
                     IconButton(onClick = onClose) {
                         Text("✕", color = Color(0xFF94A3B8), fontSize = 18.sp)
@@ -642,45 +667,91 @@ fun CompanionSlideDrawer(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                LazyColumn(
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    items(filtered, key = { it.id }) { card ->
-                        val isSelected = card.id == activeCard.id
-                        Surface(
-                            shape = RoundedCornerShape(13.dp),
-                            color = if (isSelected) Color(0x338B5CF6) else Color(0x16FFFFFF),
-                            border = BorderStroke(1.dp, if (isSelected) Color(0xFF8B5CF6) else Color(0x14FFFFFF)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectCard(card) }
+                @Composable
+                fun DrawerCardRow(card: CharacterCardMobile) {
+                    val isSelected = card.id == activeCard.id
+                    Surface(
+                        shape = RoundedCornerShape(13.dp),
+                        color = if (isSelected) Color(0x338B5CF6) else Color(0x16FFFFFF),
+                        border = BorderStroke(1.dp, if (isSelected) Color(0xFF8B5CF6) else Color(0x14FFFFFF)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectCard(card) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SanctuaryAvatar(card = card, size = 36.dp, fontSize = 14)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                            SanctuaryAvatar(card = card, size = 38.dp, fontSize = 14, onAvatarZoom = onAvatarZoom)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
                                         card.name,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
                                         fontSize = 14.sp,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    Text(
-                                        card.tagline.ifBlank { "Sovereign Companion" },
-                                        fontSize = 11.sp,
-                                        color = Color(0xFF94A3B8),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    if (card.userMessageCount > 0) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = Color(0x44EC4899)
+                                        ) {
+                                            Text(
+                                                "${card.userMessageCount}",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFFBCFE8),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
                                 }
+                                Text(
+                                    card.tagline.ifBlank { "Sovereign Companion" },
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF94A3B8),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (activeList.isNotEmpty()) {
+                        item(key = "hdr_active") {
+                            Text(
+                                "💬 ACTIVE CHATS (${activeList.size})",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color(0xFFF472B6),
+                                modifier = Modifier.padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(activeList, key = { "act_${it.id}" }) { card -> DrawerCardRow(card) }
+                    }
+                    if (rosterList.isNotEmpty()) {
+                        if (activeList.isNotEmpty()) {
+                            item(key = "hdr_roster") {
+                                Text(
+                                    "🎭 COMPANION ROSTER (${rosterList.size})",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF94A3B8),
+                                    modifier = Modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp)
+                                )
+                            }
+                        }
+                        items(rosterList, key = { "ros_${it.id}" }) { card -> DrawerCardRow(card) }
                     }
                 }
 

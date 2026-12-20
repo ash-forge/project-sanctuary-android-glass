@@ -102,13 +102,23 @@ object SanctuaryNetwork {
                     online = true,
                     version = obj.optString("version", "2.0.0"),
                     llmHealthy = llm?.optBoolean("healthy", false) ?: false,
+                    llmInstalled = llm?.optBoolean("installed", false) ?: false,
+                    llmCanStart = llm?.optBoolean("canStart", false) ?: false,
+                    llmManaged = llm?.optBoolean("managed", false) ?: false,
                     llmEngine = llm?.optString("engine", "Standby") ?: "Standby",
                     llmModel = llm?.optString("activeModel", "") ?: "",
                     llmHardwareBackend = llm?.optString("hardwareBackend", "") ?: "",
                     llmSupportsHotSwap = llm?.optBoolean("supportsHotSwap", false) ?: false,
                     diffusionAvailable = diff?.optBoolean("available", false) ?: false,
+                    diffusionInstalled = diff?.optBoolean("installed", false) ?: false,
+                    diffusionCanStart = diff?.optBoolean("canStart", false) ?: false,
+                    diffusionManaged = diff?.optBoolean("managed", false) ?: false,
                     diffusionEngine = diff?.optString("engine", "Standby") ?: "Standby",
                     voiceEngine = voice?.optString("engine", "offline") ?: "offline",
+                    voiceIsNeural = voice?.optBoolean("isNeural", false) ?: false,
+                    voiceInstalled = voice?.optBoolean("installed", false) ?: false,
+                    voiceCanStart = voice?.optBoolean("canStart", false) ?: false,
+                    voiceManaged = voice?.optBoolean("managed", false) ?: false,
                     hmbFormat = hmb?.optString("format", "HAVENMEM-64bit-v2") ?: "HAVENMEM-64bit-v2",
                     hmbRecords = hmb?.optInt("totalRecords", 0) ?: 0,
                     hmbCognitiveAnchors = hmb?.optInt("cognitiveAnchors", 0) ?: 0,
@@ -186,21 +196,109 @@ object SanctuaryNetwork {
         }
     }
 
+    // ── On-Demand Local Sovereign Engine Control & Installed LoRAs ────────
+    suspend fun startLocalEngine(engine: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("${serverBaseUrl.trimEnd('/')}/api/engines/$engine/start")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code)) return@withContext Pair(false, "Vault locked")
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                val ok = resp.isSuccessful && obj.optBoolean("ok", false)
+                val msg = obj.optString("message", obj.optString("error", if (ok) "Started $engine" else "Failed (${resp.code})"))
+                Pair(ok, msg)
+            }
+        } catch (e: Exception) {
+            Pair(false, e.localizedMessage ?: "Network error")
+        }
+    }
+
+    suspend fun stopLocalEngine(engine: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url("${serverBaseUrl.trimEnd('/')}/api/engines/$engine/stop")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code)) return@withContext Pair(false, "Vault locked")
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                val ok = resp.isSuccessful && obj.optBoolean("ok", false)
+                val msg = obj.optString("message", obj.optString("error", if (ok) "Stopped $engine" else "Failed (${resp.code})"))
+                Pair(ok, msg)
+            }
+        } catch (e: Exception) {
+            Pair(false, e.localizedMessage ?: "Network error")
+        }
+    }
+
+    suspend fun fetchLoras(): List<LoraInfoMobile> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/loras").get().build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code) || !resp.isSuccessful) return@withContext emptyList()
+                val arr = JSONArray(resp.body?.string() ?: "[]")
+                val out = mutableListOf<LoraInfoMobile>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val fn = o.optString("fileName", "")
+                    if (fn.isNotBlank()) {
+                        out.add(
+                            LoraInfoMobile(
+                                name = o.optString("name", fn),
+                                fileName = fn,
+                                baseModel = o.optString("baseModel", "SD 1.5"),
+                                compatible = o.optBoolean("compatible", true),
+                                defaultWeight = o.optDouble("defaultWeight", 0.8).toFloat(),
+                                suggestedTriggerWords = o.optString("suggestedTriggerWords", ""),
+                                source = o.optString("source", "Sanctuary")
+                            )
+                        )
+                    }
+                }
+                out
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     // ── Companion Cards ───────────────────────────────────────────────────
-    private fun parseCard(obj: JSONObject): CharacterCardMobile = CharacterCardMobile(
-        id = obj.optString("id", "default_card"),
-        name = obj.optString("name", "Riley Jensen"),
-        tagline = obj.optString("tagline", "Sovereign Companion"),
-        firstMsg = obj.optString("firstMsg", obj.optString("first_msg", "")),
-        description = obj.optString("description", ""),
-        personality = obj.optString("personality", ""),
-        scenario = obj.optString("scenario", ""),
-        visualAnchor = obj.optString("visualAnchor", ""),
-        avatarPath = obj.optString("avatarPath", ""),
-        voiceModel = obj.optString("voiceModel", "af_heart").ifBlank { "af_heart" },
-        loraModel = obj.optString("loraModel", "").takeIf { it.isNotBlank() && it != "null" },
-        loraWeight = obj.optDouble("loraWeight", 0.8).toFloat()
-    )
+    private fun parseCard(obj: JSONObject): CharacterCardMobile {
+        val altArr = obj.optJSONArray("alternateGreetings")
+        val altList = mutableListOf<String>()
+        if (altArr != null) {
+            for (i in 0 until altArr.length()) {
+                val g = altArr.optString(i, "")
+                if (g.isNotBlank()) altList.add(g)
+            }
+        }
+        return CharacterCardMobile(
+            id = obj.optString("id", "default_card"),
+            name = obj.optString("name", "Riley Jensen"),
+            tagline = obj.optString("tagline", "Sovereign Companion"),
+            firstMsg = obj.optString("firstMsg", obj.optString("first_msg", "")),
+            alternateGreetings = altList,
+            description = obj.optString("description", ""),
+            personality = obj.optString("personality", ""),
+            scenario = obj.optString("scenario", ""),
+            systemPrompt = obj.optString("systemPrompt", ""),
+            mesExample = obj.optString("mesExample", ""),
+            postHistoryInstructions = obj.optString("postHistoryInstructions", ""),
+            visualAnchor = obj.optString("visualAnchor", ""),
+            avatarPath = obj.optString("avatarPath", ""),
+            voiceModel = obj.optString("voiceModel", "af_heart").ifBlank { "af_heart" },
+            loraModel = obj.optString("loraModel", "").takeIf { it.isNotBlank() && it != "null" },
+            loraWeight = obj.optDouble("loraWeight", 0.8).toFloat(),
+            loraTriggers = obj.optString("loraTriggers", "").takeIf { it.isNotBlank() && it != "null" },
+            secondaryLoraModel = obj.optString("secondaryLoraModel", "").takeIf { it.isNotBlank() && it != "null" },
+            secondaryLoraWeight = obj.optDouble("secondaryLoraWeight", 0.6).toFloat(),
+            autoMatchLoras = obj.optBoolean("autoMatchLoras", true),
+            lastChatAt = obj.optString("lastChatAt", "").takeIf { it.isNotBlank() && it != "null" },
+            userMessageCount = obj.optInt("userMessageCount", 0)
+        )
+    }
 
     suspend fun fetchCards(): List<CharacterCardMobile> = withContext(Dispatchers.IO) {
         try {
@@ -213,7 +311,11 @@ object SanctuaryNetwork {
                     for (i in 0 until array.length()) {
                         list.add(parseCard(array.getJSONObject(i)))
                     }
-                    if (list.isNotEmpty()) list else CharacterCardMobile.defaultCards()
+                    if (list.isNotEmpty()) {
+                        // Float active chats to top sorted by most recent activity while keeping roster order for the rest
+                        val (active, rest) = list.partition { it.hasActiveChat }
+                        active.sortedByDescending { it.lastChatAt ?: "" } + rest
+                    } else CharacterCardMobile.defaultCards()
                 } else CharacterCardMobile.defaultCards()
             }
         } catch (_: Exception) {
@@ -223,6 +325,9 @@ object SanctuaryNetwork {
 
     suspend fun saveCard(card: CharacterCardMobile): Boolean = withContext(Dispatchers.IO) {
         try {
+            val altArray = JSONArray().apply {
+                card.alternateGreetings.forEach { put(it) }
+            }
             val obj = JSONObject().apply {
                 put("id", card.id)
                 put("name", card.name)
@@ -231,11 +336,19 @@ object SanctuaryNetwork {
                 put("personality", card.personality)
                 put("scenario", card.scenario)
                 put("firstMsg", card.firstMsg)
+                put("alternateGreetings", altArray)
+                put("systemPrompt", card.systemPrompt)
+                put("mesExample", card.mesExample)
+                put("postHistoryInstructions", card.postHistoryInstructions)
                 put("visualAnchor", card.visualAnchor)
                 put("avatarPath", card.avatarPath)
                 put("voiceModel", card.voiceModel)
-                if (!card.loraModel.isNullOrBlank()) put("loraModel", card.loraModel)
+                put("loraModel", card.loraModel ?: JSONObject.NULL)
                 put("loraWeight", card.loraWeight.toDouble())
+                put("loraTriggers", card.loraTriggers ?: JSONObject.NULL)
+                put("secondaryLoraModel", card.secondaryLoraModel ?: JSONObject.NULL)
+                put("secondaryLoraWeight", card.secondaryLoraWeight.toDouble())
+                put("autoMatchLoras", card.autoMatchLoras)
             }
             val body = obj.toString().toRequestBody(jsonMediaType)
             val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/cards").post(body).build()
@@ -317,10 +430,34 @@ object SanctuaryNetwork {
         }
     }
 
+    suspend fun fetchInflight(convId: String): InflightTurnMobile? = withContext(Dispatchers.IO) {
+        try {
+            val encoded = URLEncoder.encode(convId, "UTF-8")
+            val req = Request.Builder().url("${serverBaseUrl.trimEnd('/')}/api/chat/inflight/$encoded").get().build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (checkLocked(resp.code) || !resp.isSuccessful) return@withContext null
+                val obj = JSONObject(resp.body?.string() ?: "{}")
+                InflightTurnMobile(
+                    active = obj.optBoolean("active", false),
+                    conversationId = obj.optString("conversationId", convId),
+                    cardId = obj.optString("cardId", ""),
+                    cardName = obj.optString("cardName", ""),
+                    partialReply = obj.optString("partialReply", ""),
+                    messageId = obj.optInt("messageId", -1).takeIf { it > 0 },
+                    renderJobId = obj.optString("renderJobId", "").takeIf { it.isNotBlank() && it != "null" },
+                    error = obj.optString("error", "").takeIf { it.isNotBlank() && it != "null" }
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun streamMessage(
         message: String,
         cardId: String,
         conversationId: String = "session_$cardId",
+        messageUuid: String? = null,
         directorNote: String? = null,
         writingStyle: String? = null,
         onToken: (String) -> Unit
@@ -329,11 +466,13 @@ object SanctuaryNetwork {
             put("conversationId", conversationId)
             put("cardId", cardId)
             put("message", message)
+            if (!messageUuid.isNullOrBlank()) put("messageUuid", messageUuid)
             if (!directorNote.isNullOrBlank()) put("directorNote", directorNote.trim())
             if (!writingStyle.isNullOrBlank()) put("writingStyle", writingStyle.trim())
         }.toString()
 
         // Try live SSE streaming first
+        var sawStreamOpen = false
         try {
             val req = Request.Builder()
                 .url("${serverBaseUrl.trimEnd('/')}/api/chat/stream")
@@ -346,8 +485,10 @@ object SanctuaryNetwork {
                     return@withContext StreamTurnResult(null, "Privacy Vault is locked. Unlock with your PIN to continue.", null)
                 }
                 if (resp.isSuccessful && resp.body != null) {
+                    sawStreamOpen = true
                     val reader = BufferedReader(InputStreamReader(resp.body!!.byteStream(), Charsets.UTF_8))
                     val full = StringBuilder()
+                    var sawDone = false
                     var finalReply: String? = null
                     var finalSelfie: String? = null
                     var finalRenderJobId: String? = null
@@ -371,6 +512,7 @@ object SanctuaryNetwork {
                                     }
                                 }
                                 "done" -> {
+                                    sawDone = true
                                     finalReply = evt.optString("reply", "").ifBlank { null }
                                     finalSelfie = resolveUrl(evt.optString("selfieUrl", ""))
                                     finalRenderJobId = evt.optString("renderJobId", "").takeIf { it.isNotBlank() && it != "null" }
@@ -384,21 +526,38 @@ object SanctuaryNetwork {
                         }
                     }
 
+                    if (!sawDone) {
+                        // Connection ended mid-stream before "done": server is still finishing the turn!
+                        return@withContext StreamTurnResult(
+                            messageId = finalId,
+                            reply = full.toString(),
+                            selfieUrl = finalSelfie,
+                            renderJobId = finalRenderJobId,
+                            streamInterrupted = true
+                        )
+                    }
+
                     val text = finalReply ?: full.toString().ifBlank { "I'm right here with you." }
-                    return@withContext StreamTurnResult(finalId, text, finalSelfie, finalRenderJobId, finalSwipes, finalIdx)
+                    return@withContext StreamTurnResult(finalId, text, finalSelfie, finalRenderJobId, finalSwipes, finalIdx, streamInterrupted = false)
                 }
             }
         } catch (_: Exception) {
-            // Fall back to classic /api/chat/send
+            if (sawStreamOpen) {
+                // Stream already reached the server and dropped (e.g., network handoff/backgrounding):
+                // Do NOT resend duplicate POST; tell caller to recover via /api/chat/inflight + history!
+                return@withContext StreamTurnResult(null, "", null, streamInterrupted = true)
+            }
+            // Fall back to classic /api/chat/send if /stream wasn't reachable at all
         }
 
-        sendMessageBlocking(message, cardId, conversationId, directorNote, writingStyle)
+        sendMessageBlocking(message, cardId, conversationId, messageUuid, directorNote, writingStyle)
     }
 
     private suspend fun sendMessageBlocking(
         message: String,
         cardId: String,
         conversationId: String,
+        messageUuid: String?,
         directorNote: String?,
         writingStyle: String?
     ): StreamTurnResult = withContext(Dispatchers.IO) {
@@ -407,6 +566,7 @@ object SanctuaryNetwork {
                 put("conversationId", conversationId)
                 put("cardId", cardId)
                 put("message", message)
+                if (!messageUuid.isNullOrBlank()) put("messageUuid", messageUuid)
                 if (!directorNote.isNullOrBlank()) put("directorNote", directorNote.trim())
                 if (!writingStyle.isNullOrBlank()) put("writingStyle", writingStyle.trim())
             }
@@ -428,7 +588,7 @@ object SanctuaryNetwork {
                 } else StreamTurnResult(null, "Server returned error ${resp.code}", null)
             }
         } catch (e: Exception) {
-            StreamTurnResult(null, "Network error: ${e.localizedMessage ?: "Unable to connect"}", null)
+            StreamTurnResult(null, "Network error: ${e.localizedMessage ?: "Unable to connect"}", null, streamInterrupted = true)
         }
     }
 
@@ -1003,6 +1163,8 @@ object SanctuaryNetwork {
                     id = obj.optString("id", "default_user"),
                     userName = obj.optString("userName", "Daniel"),
                     userNickname = obj.optString("userNickname", "babe"),
+                    gender = obj.optString("gender", ""),
+                    pronouns = obj.optString("pronouns", ""),
                     hobbies = obj.optString("hobbies", ""),
                     favoriteFoods = obj.optString("favoriteFoods", ""),
                     loveLanguage = obj.optString("loveLanguage", ""),
@@ -1020,6 +1182,8 @@ object SanctuaryNetwork {
                 put("id", profile.id)
                 put("userName", profile.userName)
                 put("userNickname", profile.userNickname)
+                put("gender", profile.gender)
+                put("pronouns", profile.pronouns)
                 put("hobbies", profile.hobbies)
                 put("favoriteFoods", profile.favoriteFoods)
                 put("loveLanguage", profile.loveLanguage)
