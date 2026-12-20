@@ -127,9 +127,13 @@ fun SanctuaryMainScreen() {
     val prefs = remember { context.getSharedPreferences("sanctuary_prefs", Context.MODE_PRIVATE) }
     val coroutineScope = rememberCoroutineScope()
 
-    var activeTheme by remember { mutableStateOf(SanctuaryTheme.MIDNIGHT) }
-    var selectedTab by remember { mutableStateOf(MobileTab.CHAT) }
-    var partnerSubTab by remember { mutableStateOf(0) } // 0=Bond, 1=HMB Memory, 2=Profile, 3=Vault & Server
+    val initialTheme = remember {
+        val savedName = prefs.getString("active_theme", SanctuaryTheme.MIDNIGHT.name)
+        SanctuaryTheme.entries.find { it.name == savedName } ?: SanctuaryTheme.MIDNIGHT
+    }
+    var activeTheme by remember { mutableStateOf(initialTheme) }
+    var selectedTab by remember { mutableStateOf(SanctuarySessionStore.savedTab ?: MobileTab.CHAT) }
+    var partnerSubTab by remember { mutableStateOf(SanctuarySessionStore.savedPartnerSubTab) } // 0=Bond, 1=HMB Memory, 2=Profile, 3=Vault & Server
     var isDrawerOpen by remember { mutableStateOf(false) }
 
     var serverIp by remember { mutableStateOf(prefs.getString("server_ip", "10.0.2.2:5200") ?: "10.0.2.2:5200") }
@@ -138,14 +142,33 @@ fun SanctuaryMainScreen() {
     var vaultUnlockError by remember { mutableStateOf("") }
     var isUnlockingVault by remember { mutableStateOf(false) }
 
-    var cards by remember { mutableStateOf(CharacterCardMobile.defaultCards()) }
-    var activeCard by remember { mutableStateOf(cards.first()) }
+    val initialCards = remember {
+        SanctuarySessionStore.cachedCards.ifEmpty { CharacterCardMobile.defaultCards() }
+    }
+    val savedCardId = remember {
+        SanctuarySessionStore.activeCardId ?: prefs.getString("last_card_id", null)
+    }
+    val initialActiveCard = remember {
+        initialCards.find { it.id == savedCardId }
+            ?: savedCardId?.takeIf { it.isNotBlank() }?.let {
+                CharacterCardMobile(id = it, name = "Loading…", tagline = "Restoring session")
+            }
+            ?: initialCards.first()
+    }
+    val initialConvId = remember {
+        SanctuarySessionStore.activeConversationId
+            ?: prefs.getString("last_conv_id", null)?.takeIf { it.isNotBlank() }
+            ?: "session_${initialActiveCard.id}"
+    }
+
+    var cards by remember { mutableStateOf(initialCards) }
+    var activeCard by remember { mutableStateOf(initialActiveCard) }
     var discoveryFilter by remember { mutableStateOf("🔥 All") }
     var discoverySearch by remember { mutableStateOf("") }
     var fantasyConceptInput by remember { mutableStateOf("") }
     var forgeRpMode by remember { mutableStateOf("FantasyRpg") }
 
-    var activeConversationId by remember { mutableStateOf("session_${cards.first().id}") }
+    var activeConversationId by remember { mutableStateOf(initialConvId) }
     var cardThreads by remember { mutableStateOf(emptyList<ChatThreadMobile>()) }
     var showThreadPicker by remember { mutableStateOf(false) }
     var rpState by remember { mutableStateOf(RoleplayStateMobile()) }
@@ -153,8 +176,8 @@ fun SanctuaryMainScreen() {
     var installedLoras by remember { mutableStateOf(emptyList<LoraInfoMobile>()) }
     var loraTriggersInput by remember { mutableStateOf("") }
     var engineActionBusy by remember { mutableStateOf<String?>(null) }
-    var showDirectorBar by remember { mutableStateOf(false) }
-    var directorNoteInput by remember { mutableStateOf("") }
+    var showDirectorBar by remember { mutableStateOf(SanctuarySessionStore.savedDirectorNote.isNotBlank()) }
+    var directorNoteInput by remember { mutableStateOf(SanctuarySessionStore.savedDirectorNote) }
 
     // Process-scoped live state (survives backgrounding, screen lock, and Activity recreation)
     val messagesByConv by SanctuarySessionStore.messagesByConv.collectAsState()
@@ -168,7 +191,7 @@ fun SanctuaryMainScreen() {
     val isSending = sendingConvs.contains(activeConversationId)
     val isGeneratingFantasy = activeTasks.keys.any { it.startsWith("forge_") }
 
-    var textInput by remember { mutableStateOf("") }
+    var textInput by remember { mutableStateOf(SanctuarySessionStore.savedDraftInput) }
     var editingMessage by remember { mutableStateOf<ChatMessageItem?>(null) }
     var confirmResetOpen by remember { mutableStateOf(false) }
     var isGiftSheetOpen by remember { mutableStateOf(false) }
@@ -176,7 +199,32 @@ fun SanctuaryMainScreen() {
 
     var galleryItems by remember { mutableStateOf(emptyList<GalleryItemMobile>()) }
     var diaryEntries by remember { mutableStateOf(emptyList<String>()) }
-    var momentsSubTab by remember { mutableStateOf(0) }
+    var momentsSubTab by remember { mutableStateOf(SanctuarySessionStore.savedMomentsSubTab) }
+
+    // Persist active session state across rotation, Activity recreation, and app restarts
+    LaunchedEffect(activeCard.id, activeConversationId) {
+        SanctuarySessionStore.activeCardId = activeCard.id
+        SanctuarySessionStore.activeConversationId = activeConversationId
+        prefs.edit()
+            .putString("last_card_id", activeCard.id)
+            .putString("last_conv_id", activeConversationId)
+            .apply()
+    }
+    LaunchedEffect(cards) {
+        if (cards.isNotEmpty()) SanctuarySessionStore.cachedCards = cards
+    }
+    LaunchedEffect(selectedTab, partnerSubTab, momentsSubTab) {
+        SanctuarySessionStore.savedTab = selectedTab
+        SanctuarySessionStore.savedPartnerSubTab = partnerSubTab
+        SanctuarySessionStore.savedMomentsSubTab = momentsSubTab
+    }
+    LaunchedEffect(activeTheme) {
+        prefs.edit().putString("active_theme", activeTheme.name).apply()
+    }
+    LaunchedEffect(textInput, directorNoteInput) {
+        SanctuarySessionStore.savedDraftInput = textInput
+        SanctuarySessionStore.savedDirectorNote = directorNoteInput
+    }
 
     var partnerStatus by remember { mutableStateOf(PartnerStatusMobile()) }
     var wardrobePresets by remember { mutableStateOf(emptyList<WardrobePresetItem>()) }
@@ -275,13 +323,17 @@ fun SanctuaryMainScreen() {
         vaultLocked = health.vaultIsLocked
         if (vaultLocked) return
 
+        val desiredCardId = SanctuarySessionStore.activeCardId ?: prefs.getString("last_card_id", null) ?: activeCard.id
         val loadedCards = SanctuaryNetwork.fetchCards()
         if (loadedCards.isNotEmpty()) {
             cards = loadedCards
-            activeCard = loadedCards.find { it.id == activeCard.id } ?: loadedCards.first()
+            SanctuarySessionStore.cachedCards = loadedCards
+            activeCard = loadedCards.find { it.id == desiredCardId } ?: loadedCards.first()
         }
+        val desiredConv = (SanctuarySessionStore.activeConversationId ?: prefs.getString("last_conv_id", null))
+            ?.takeIf { it.isNotBlank() && (it == "session_${activeCard.id}" || it.contains(activeCard.id)) }
         SanctuaryNetwork.fetchUserProfile()?.let { userProfile = it }
-        refreshCardData(activeCard)
+        refreshCardData(activeCard, desiredConv)
     }
 
     fun sendChatMessage(rawText: String, autoSpeakReply: Boolean = false) {
@@ -413,7 +465,13 @@ fun SanctuaryMainScreen() {
     }
 
     LaunchedEffect(activeCard.id) {
-        if (!vaultLocked) refreshCardData(activeCard)
+        if (!vaultLocked) {
+            SanctuaryNetwork.serverBaseUrl = SanctuaryNetwork.normalizeBaseUrl(serverIp)
+            val preserved = activeConversationId.takeIf {
+                it == "session_${activeCard.id}" || it.startsWith("thread_${activeCard.id}_")
+            }
+            refreshCardData(activeCard, preserved)
+        }
     }
 
     // Refresh relevant server state immediately whenever switching tabs

@@ -47,6 +47,31 @@ object SanctuarySessionStore {
     @Volatile
     var isAppInForeground: Boolean = true
 
+    // Process-scoped UI session state (survives rotation, split-screen, and Activity recreation)
+    @Volatile
+    var cachedCards: List<CharacterCardMobile> = emptyList()
+
+    @Volatile
+    var activeCardId: String? = null
+
+    @Volatile
+    var activeConversationId: String? = null
+
+    @Volatile
+    var savedTab: MobileTab? = null
+
+    @Volatile
+    var savedPartnerSubTab: Int = 0
+
+    @Volatile
+    var savedMomentsSubTab: Int = 0
+
+    @Volatile
+    var savedDraftInput: String = ""
+
+    @Volatile
+    var savedDirectorNote: String = ""
+
     private val _messagesByConv = MutableStateFlow<Map<String, List<ChatMessageItem>>>(emptyMap())
     val messagesByConv: StateFlow<Map<String, List<ChatMessageItem>>> = _messagesByConv.asStateFlow()
 
